@@ -339,22 +339,29 @@ def _detect_card_rect(arr: np.ndarray, slot: int) -> Tuple[Optional[Tuple[int, i
         sub = arr[y_a:y_b, x_a:x_b, :]
         return float(((sub[:, :, 0] > 215) & (sub[:, :, 1] > 215) & (sub[:, :, 2] > 215)).mean())
 
+    def _pure_white_frac(y_a: int, y_b: int, x_a: int, x_b: int) -> float:
+        sub = arr[y_a:y_b, x_a:x_b, :].astype(np.int16)
+        sat = sub.max(axis=2) - sub.min(axis=2)
+        return float(((sub[:, :, 0] > 215) & (sub[:, :, 1] > 215) & (sub[:, :, 2] > 215) & (sat < 22)).mean())
+
     uy0, uy1 = UNRAISED_Y0 + db, UNRAISED_Y1 + db
     ry0, ry1 = RAISED_Y0 + db, RAISED_Y1 + db
     top_u = _white_frac(uy0 + 3, uy0 + 11, sx + 40, sx + 96)
     bot_u = _white_frac(uy1 - 10, uy1 - 3, sx + 12, sx + 70)
-    top_r = _white_frac(ry0 + 3, ry0 + 11, sx + 40, sx + 96)
+    top_r = _pure_white_frac(ry0 + 3, ry0 + 11, sx + 40, sx + 96)
     bot_r = _white_frac(ry1 - 10, ry1 - 3, sx + 12, sx + 70)
+    # Raised cards lift to y=932 leaving dark wood below; unraised cards stay solid white at y=945..970.
+    bot_deep = _pure_white_frac(945 + db, 970 + db, sx + 12, sx + SLOT_W - 12)
     edge_u = _white_frac(878 + db, 893 + db, sx + 8, sx + 22)
 
-    if top_r >= 0.85 and bot_r >= 0.80:
+    if top_r >= 0.80 and bot_r >= 0.80 and bot_deep < 0.30:
         y0, y1, raised = RAISED_TOP_Y + db, ry1, True
-    elif (top_u >= 0.85 and bot_u >= 0.80 and edge_u >= 0.50) or (
-        top_r < 0.45 and top_u >= 0.88 and bot_u >= 0.76 and edge_u >= 0.55
+    elif (top_u >= 0.85 and bot_u >= 0.80 and edge_u >= 0.50 and bot_deep >= 0.60) or (
+        top_r < 0.45 and top_u >= 0.88 and bot_u >= 0.76 and edge_u >= 0.55 and bot_deep >= 0.60
     ):
         y0, y1, raised = uy0, uy1, False
     else:
-        return None, f"animating(tr={top_r:.2f},br={bot_r:.2f},tu={top_u:.2f},bu={bot_u:.2f})"
+        return None, f"animating(tr={top_r:.2f},br={bot_r:.2f},tu={top_u:.2f},bu={bot_u:.2f},bd={bot_deep:.2f})"
     x0, x1 = (sx - 7, sx + SLOT_W + 7) if raised else (sx, sx + SLOT_W)
     return (x0, y0, x1, y1, raised), "ok"
 
