@@ -138,7 +138,7 @@ def shop_buy_slot(
         anim_text = _read_upgrade_banner(im_anim, ocr)
         time.sleep(0.22)
     else:
-        time.sleep(0.32)
+        time.sleep(0.42 if kind_pre == "insider" else 0.32)
 
     arr2, im2 = grabber.grab(prefer_mss=True)
     scr2 = detect_screen(arr2)
@@ -155,15 +155,32 @@ def shop_buy_slot(
 
     hud_after = parse_hud_numbers(im2, "shop", ocr)
     clues_after = hud_after.get("clues_num")
-    if clues_after is None:
-        time.sleep(0.25)
-        _, im2_retry = grabber.grab(prefer_mss=True)
-        if detect_screen(np.asarray(im2_retry)) == "shop":
+    exp_price = target.price if (target.price is not None and target.price > 0) else None
+    need_clues_reread = (
+        clues_after is None
+        or (clues_before is not None and exp_price is not None and (clues_before - clues_after) != exp_price)
+    )
+    if need_clues_reread:
+        # Insider purchases briefly display/roll the price or stale clue HUD; re-read until it settles.
+        prev_cand = clues_after
+        for _ in range(3):
+            time.sleep(0.28)
+            _, im2_retry = grabber.grab(prefer_mss=True)
+            if detect_screen(np.asarray(im2_retry)) != "shop":
+                break
             hud_r = parse_hud_numbers(im2_retry, "shop", ocr)
-            if hud_r.get("clues_num") is not None:
-                clues_after = hud_r["clues_num"]
+            c_r = hud_r.get("clues_num")
+            if c_r is not None:
                 im2 = im2_retry
                 hud_after = hud_r
+                clues_after = c_r
+                if clues_before is None or exp_price is None:
+                    break
+                if (clues_before - c_r) == exp_price:
+                    break
+                if prev_cand is not None and c_r == prev_cand and c_r < clues_before and c_r != exp_price:
+                    break
+                prev_cand = c_r
     items_after, _ = parse_shop_items(im2, ocr, include_desc=True)
     item_gone = target.index not in {it.index for it in items_after}
     if clues_before is not None and clues_after is not None:
