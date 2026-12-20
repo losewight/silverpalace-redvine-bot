@@ -67,7 +67,7 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "首秀":     {"kind": "insider", "priority": 80,  "auto": True},  # 计分时人物传闻 +6 可信度
     "挑剔":     {"kind": "insider", "priority": 78,  "auto": True},  # 弃牌次数 +1
     "储君之冠": {"kind": "insider", "priority": 76,  "auto": True},  # 每张未强化传闻 +3 传闻 +2 可信度
-    "溢流":     {"kind": "economy", "priority": 75,  "auto": True},  # 秘密线索加倍最高20（shop.py 校验净赚）
+    "溢流":     {"kind": "economy", "priority": 0,   "auto": False},  # 实测 15:20:50 扣 4 后未即时翻倍，暂停自动购买待核实
     "琥珀拉格": {"kind": "lager",   "priority": 75,  "auto": True, "upgrade": ("成对", 15, 2)},
     "双料拉格": {"kind": "lager",   "priority": 74,  "auto": True, "upgrade": ("双发", 20, 2)},
     "同心拉格": {"kind": "lager",   "priority": 72,  "auto": True, "upgrade": ("同族", 15, 3)},
@@ -109,6 +109,9 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "振翅":     {"kind": "select",  "priority": 0,   "auto": False},  # 最多3张转羽毛
     "趋光":     {"kind": "select",  "priority": 0,   "auto": False},  # 最多3张转月牙
     "强盗":     {"kind": "insider", "priority": 0,   "auto": False},  # 摧毁成长，自动不买衰变故跳过
+    "跳跃":     {"kind": "insider", "priority": 0,   "auto": False},  # 连环可相隔一个点数，待 solver 支持
+    "熄迹":     {"kind": "select",  "priority": 0,   "auto": False},  # 蛰伏印记：留手牌 x1.5 可信度
+    "升格":     {"kind": "select",  "priority": 0,   "auto": False},  # 劫夺印记：+30 传闻
     "混沌召唤": {"kind": "insider", "priority": 0,   "auto": False},  # 塞混沌牌会稀释牌组
     "背叛者":   {"kind": "insider", "priority": 0,   "auto": False},
 }
@@ -118,6 +121,7 @@ _SHOP_ALIASES: Dict[str, str] = {
     "五目拉": "五月拉格",
     "众之冠": "众者之冠",
     "尾之冠": "衔尾之冠",
+    "李生之冠": "孪生之冠",
     "强盜": "强盗",
     "「强盗": "强盗",
     "首秀：宀，乛": "首秀",

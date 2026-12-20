@@ -216,6 +216,8 @@ def play_current_round(
     unknown_frames = 0
     empty_streak = 0
     anim_streak = 0
+    deal_wait_streak = 0
+    preview_mismatch_streak = 0
     pending_play_check: Optional[Dict[str, Any]] = None
     for _ in range(max_actions * 3):
         arr, im = grabber.wait_until_settled(max_wait=4.0, stable_needed=2)
@@ -316,6 +318,14 @@ def play_current_round(
                 continue
             return dump_anomaly(im, "empty_hand_read", state, {"actions": actions_done}, log_path=log_path)
         empty_streak = 0
+
+        # After playing 2 cards (e.g. 成对), the score animation briefly holds a transient 6-card
+        # frame (slots 1..6) for ~1s before refilling to 8; wait for the refill so slot indices match.
+        if 0 < len(cards) < 8 and deal_wait_streak < 8:
+            deal_wait_streak += 1
+            time.sleep(0.28)
+            continue
+        deal_wait_streak = 0
 
         hud = parse_hud_numbers(im, "hand", ocr)
         opp_raw = hud.get("opp_score")
@@ -460,6 +470,32 @@ def play_current_round(
                 hname, _ = classify_hand(plan.cards)
                 st = state.modifiers.hand_levels.get(hname)
                 if st is not None:
+                    # If the game preview literally says 散证 [10, 1] for a non-散证 play, re-check once
+                    # and abort/re-read the hand instead of playing shifted slots (fixes L1/L2 6-card bug).
+                    if pv == (10, 1) and hname != "散证" and st.base_rumor >= 25 and preview_mismatch_streak < 2:
+                        time.sleep(0.25)
+                        _, im_prev2 = grabber.grab(prefer_mss=True)
+                        pv2 = parse_preview_bar(im_prev2, ocr)
+                        if pv2 == (10, 1):
+                            preview_mismatch_streak += 1
+                            append_event_log(log_path, {
+                                "event": "preview_hand_mismatch_retry",
+                                "round": state.round,
+                                "planned": hname,
+                                "cards": [str(c) for c in plan.cards],
+                                "slots": plan.slots,
+                                "preview": list(pv2),
+                                "attempt": preview_mismatch_streak,
+                            })
+                            try:
+                                client.batch_clicks([ui_point("reset", arr.shape[0])], delay_ms=0)
+                            except Exception:
+                                pass
+                            time.sleep(0.45)
+                            continue
+                        if pv2 is not None:
+                            pv = pv2
+                    preview_mismatch_streak = 0
                     mm = state.modifiers
                     crown_affects = (
                         (mm.bloodline_crown and hname in ("同族", "同花顺"))

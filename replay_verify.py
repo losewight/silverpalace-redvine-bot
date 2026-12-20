@@ -86,14 +86,21 @@ def check_rules_and_state() -> None:
     m_gd.hand_levels["成对"].level = 3
     assert score_hand([Card("10", "R"), Card("10", "S")], m_gd).rumor_total == 30 + 20 + 45
 
-    # 溢流 profitability guard in pick_auto_shop_item: only buy when min(20, (clues-price)*2) > clues
+    # 溢流 temporarily paused (auto=False) after live run showed no immediate doubling; ensure skipped
     yi_liu = ShopItem(index=0, name="溢流", raw_text="秘密线索数量加倍，最高20", price=4, buy_center=(0, 0), ocr_box=(0, 0, 1, 1), is_known=True)
-    st_low = RunState(clues=8)
-    assert pick_auto_shop_item([yi_liu], st_low) is None
-    st_ok = RunState(clues=10)
-    assert pick_auto_shop_item([yi_liu], st_ok) is yi_liu
-    st_cap = RunState(clues=20)
-    assert pick_auto_shop_item([yi_liu], st_cap) is None
+    assert pick_auto_shop_item([yi_liu], RunState(clues=10)) is None
+    assert pick_auto_shop_item([yi_liu], RunState(clues=8)) is None
+    # Verify profitability guard logic directly with a mock auto=True economy item
+    from vision import SHOP_CATALOG
+    SHOP_CATALOG["溢流"]["auto"] = True
+    SHOP_CATALOG["溢流"]["priority"] = 75
+    try:
+        assert pick_auto_shop_item([yi_liu], RunState(clues=8)) is None
+        assert pick_auto_shop_item([yi_liu], RunState(clues=10)) is yi_liu
+        assert pick_auto_shop_item([yi_liu], RunState(clues=20)) is None
+    finally:
+        SHOP_CATALOG["溢流"]["auto"] = False
+        SHOP_CATALOG["溢流"]["priority"] = 0
 
     # RunState owned_items + owned_rules persistence
     st = RunState(difficulty="L1-D7")
