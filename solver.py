@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections import Counter
+from functools import lru_cache
 from itertools import combinations
 from math import comb
+import random
 from typing import Iterable, List, Optional, Set, Tuple
 
 from models import Card, HandEval, ModifierState, MovePlan, RANKS, SUITS
@@ -289,6 +291,121 @@ def _evaluate_straight_discard(
     return best_plan
 
 
+def _paired_mc_discard(
+    hand: List[Card],
+    mods: ModifierState,
+    deck: DeckTracker,
+    goal: float,
+    cur_score: int,
+    plays_left: int,
+    discards_left: int,
+    n_samples: int = 16,
+) -> Optional[MovePlan]:
+    """Paired Monte-Carlo discard selector (adapted from Gloaming02/silverpalace-auto strategy.py).
+
+    Evaluates keeping pairs/K+Q(加冕), full 5-card redraw, 3+ flush suit, 4+ straight run,
+    and 3-of-a-kind core against identical sampled draws from remaining unseen deck cards.
+    Maximizes (count meeting goal, average min(goal, score)).
+    """
+    pool = deck.remaining()
+    if len(pool) < 5 or len(hand) < 2:
+        return None
+    rules = mods.owned_rules or {}
+    has_jia_mian = bool(rules.get("jia_mian"))
+    counts = Counter(c.rank for c in hand)
+    cand_indices: Set[Tuple[int, ...]] = set()
+
+    def _add_keep(keep_fn) -> None:
+        drop = sorted(
+            (i for i, c in enumerate(hand) if not keep_fn(i, c)),
+            key=lambda i: (hand[i].points, hand[i].order),
+        )[:5]
+        if drop:
+            cand_indices.add(tuple(drop))
+
+    _add_keep(lambda i, c: counts[c.rank] >= 2 or (has_jia_mian and c.rank in ("K", "Q")))
+    _add_keep(lambda i, c: False)
+    for suit in ("R", "S", "F", "M"):
+        if sum(1 for c in hand if c.suit == suit) >= 3:
+            _add_keep(lambda i, c, s=suit: c.suit == s)
+    order_set = {c.order for c in hand}
+    for low in range(1, 11):
+        run = {14, 2, 3, 4, 5} if low == 1 else set(range(low, low + 5))
+        if len(order_set & run) >= 4:
+            drop_r = []
+            used_o: Set[int] = set()
+            for i, c in enumerate(hand):
+                if c.order in run and c.order not in used_o:
+                    used_o.add(c.order)
+                else:
+                    drop_r.append(i)
+            drop_r = sorted(drop_r, key=lambda i: (hand[i].points, hand[i].order))[:5]
+            if drop_r:
+                cand_indices.add(tuple(drop_r))
+    if plays_left == 1 and discards_left == 1:
+        for rk, cnt in counts.items():
+            if cnt == 3:
+                _add_keep(lambda i, c, r=rk: c.rank == r)
+    if not cand_indices:
+        return None
+
+    seed = "".join(f"{c.rank}{c.suit}" for c in hand) + f"|{discards_left}|{plays_left}|{int(goal)}"
+    rng = random.Random(seed)
+    samples = [rng.sample(pool, 5) for _ in range(n_samples)]
+    goal_i = max(1.0, float(goal))
+
+    @lru_cache(maxsize=16384)
+    def _eval_key(card_keys: Tuple[Tuple[str, str], ...]) -> int:
+        return score_hand([Card(r, s) for r, s in card_keys], mods).score
+
+    def _capped_best(cards_in: List[Card]) -> float:
+        ckeys = tuple(sorted((c.rank, c.suit) for c in cards_in))
+        mx = 0
+        for sz in range(min(5, len(ckeys)), 0, -1):
+            for combo in combinations(ckeys, sz):
+                sc = _eval_key(combo)
+                if sc > mx:
+                    mx = sc
+                    if mx >= goal_i:
+                        return goal_i
+        return float(mx)
+
+    best_metric = (-1, -1.0)
+    best_drop: Optional[Tuple[int, ...]] = None
+    for drop in sorted(cand_indices):
+        drop_set = set(drop)
+        left = [c for i, c in enumerate(hand) if i not in drop_set]
+        hit = 0
+        capped_sum = 0.0
+        for smp in samples:
+            v = _capped_best(left + smp[: len(drop)])
+            if v >= goal_i:
+                hit += 1
+            capped_sum += min(goal_i, v)
+        avg_cap = capped_sum / len(samples)
+        metric = (hit, avg_cap)
+        if metric > best_metric:
+            best_metric = metric
+            best_drop = drop
+
+    if best_drop is None:
+        return None
+    if plays_left > 1 and best_metric[1] <= cur_score * 1.06:
+        return None
+    drop_cards = [hand[i] for i in best_drop]
+    p_hit = best_metric[0] / len(samples)
+    return MovePlan(
+        action="discard",
+        slots=[c.slot for c in drop_cards],
+        cards=drop_cards,
+        expected_score=best_metric[1],
+        hand_name=f"MC弃牌({len(drop_cards)})",
+        is_lethal=False,
+        reason=f"MC({n_samples}采样)目标{goal_i:.0f}：弃{len(drop_cards)}张，达标率{p_hit:.0%}，封顶均分{best_metric[1]:.0f}（现{cur_score}）",
+        verified=True,
+    )
+
+
 def decide_move(
     hand: List[Card],
     mods: ModifierState,
@@ -318,32 +435,42 @@ def decide_move(
         )
 
     # Not lethal in one hand
+    needed_per_play = remaining_needed / max(1, plays_left)
+    goal = float(remaining_needed if plays_left == 1 else needed_per_play)
+    rules = mods.owned_rules or {}
     if discards_left > 0 and plays_left >= 1:
-        candidates: List[MovePlan] = []
-        fp = _evaluate_flush_discard(hand, mods, deck)
-        if fp is not None:
-            candidates.append(fp)
-        sp = _evaluate_straight_discard(hand, mods, deck)
-        if sp is not None:
-            candidates.append(sp)
-        pp = _evaluate_pair_discard(hand, mods, deck)
-        if pp is not None:
-            candidates.append(pp)
-
-        # If we have a spare discard and current play is weak compared to remaining target per play
-        needed_per_play = remaining_needed / max(1, plays_left)
-        if candidates:
-            best_disc = max(candidates, key=lambda p: p.expected_score)
-            # Only discard when draw EV beats current play by meaningful margin,
-            # OR when current hand is garbage (散证 / well below needed_per_play)
-            if play_ev.hand_name == "散证" or (
-                play_ev.score < needed_per_play and best_disc.expected_score > play_ev.score * 1.15
-            ):
-                return best_disc
+        # Don't break monster hands when multiple plays remain; respect 穷途之冠 (>=2 discards -> +15 cred).
+        hold_monster = plays_left > 1 and play_ev.hand_name in ("三二互证", "四条", "同花顺")
+        hold_qiongtu = discards_left == 2 and bool(rules.get("qiong_tu_crown")) and plays_left > 1 and play_ev.score >= goal * 0.55
+        should_try_disc = (
+            plays_left == 1
+            or play_ev.hand_name == "散证"
+            or play_ev.score < goal * 0.85
+            or (discards_left >= 3 and play_ev.score < goal and play_ev.score < 1000)
+        )
+        if should_try_disc and not hold_monster and not hold_qiongtu:
+            mc_plan = _paired_mc_discard(hand, mods, deck, goal, play_ev.score, plays_left, discards_left)
+            if mc_plan is not None:
+                return mc_plan
+            candidates: List[MovePlan] = []
+            fp = _evaluate_flush_discard(hand, mods, deck)
+            if fp is not None:
+                candidates.append(fp)
+            sp = _evaluate_straight_discard(hand, mods, deck)
+            if sp is not None:
+                candidates.append(sp)
+            pp = _evaluate_pair_discard(hand, mods, deck)
+            if pp is not None:
+                candidates.append(pp)
+            if candidates:
+                best_disc = max(candidates, key=lambda p: p.expected_score)
+                if play_ev.hand_name == "散证" or (
+                    play_ev.score < needed_per_play and best_disc.expected_score > play_ev.score * 1.15
+                ):
+                    return best_disc
 
     # No discards left, >=2 plays remaining, and best play is a weak non-lethal (e.g. 散证 vs big deficit):
     # dump up to 5 non-matching trash cards as a pseudo-discard to dig for a winning flush/straight.
-    needed_per_play = remaining_needed / max(1, plays_left)
     if discards_left == 0 and plays_left >= 2 and (
         play_ev.hand_name == "散证" or play_ev.score < needed_per_play * 0.45
     ):

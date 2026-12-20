@@ -62,12 +62,14 @@ def pick_auto_shop_item(items: List[Any], state: RunState) -> Optional[Any]:
             prio += 12
         if meta.get("kind") == "insider":
             desc = getattr(it, "raw_text", "")
+            # OFFLINE_EVAL.md ablation (+6.8% win rate on 3-play 阿芙 III): boost bonus editions early.
+            early_bonus = m.insider_count < 3
             if "恐惧" in desc:
-                prio += 6
+                prio += 14 if early_bonus else 8
             if "狡猾" in desc:
-                prio += 8
+                prio += 18 if early_bonus else 10
             if "狂热" in desc:
-                prio += 10
+                prio += 20 if early_bonus else 12
         if prio > best_prio:
             best_prio = prio
             best = it

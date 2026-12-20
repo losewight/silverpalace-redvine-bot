@@ -240,10 +240,16 @@ def play_current_round(
             time.sleep(0.5)
             continue
         if screen == "shop":
-            # Confirm shop persists for 0.25s so defeat/settlement flashes don't masquerade as shop.
+            # Confirm shop persists for 0.25s AND verify bottom "下一回合" button text via OCR
+            # so score-banner flashes during play never masquerade as reached_shop.
             time.sleep(0.25)
             arr_s, im_s = grabber.grab(prefer_mss=True)
             if detect_screen(arr_s) != "shop":
+                continue
+            db_s = dy_bot(im_s.height)
+            nb_lines = ocr.recognize_roi(im_s, (1040, 938 + db_s, 1380, 993 + db_s), upscale=2, pad=4, det=True)
+            nb_txt = "".join(getattr(ln, "compact", "") for ln in nb_lines)
+            if "下一" not in nb_txt and "回合" not in nb_txt:
                 continue
             arr, im = arr_s, im_s
             hud = parse_hud_numbers(im, "shop", ocr)

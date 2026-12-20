@@ -86,6 +86,11 @@ def check_rules_and_state() -> None:
     m_gd.hand_levels["成对"].level = 3
     assert score_hand([Card("10", "R"), Card("10", "S")], m_gd).rumor_total == 30 + 20 + 45
 
+    # 双子之冠 (+8 cred on pair-type hands, verified live 16:05 + cards.json)
+    m_sz = ModifierState(owned_rules={"shuang_zi_crown": 1})
+    assert score_hand([Card("10", "R"), Card("10", "S")], m_sz).cred_total == 10.0
+    assert score_hand([Card("A", "R")], m_sz).cred_total == 1.0
+
     # 加冕 (K/Q x2 cred each), 奇数至上/偶数至上 (retrigger pts), 血蔷之冠/金月之冠 (+3 cred/suit)
     m_jm = ModifierState(owned_rules={"jia_mian": 1, "xue_qiang_crown": 1, "jin_yue_crown": 1})
     ev_jm = score_hand([Card("K", "R"), Card("K", "M")], m_jm)
@@ -138,7 +143,25 @@ def check_straight_solver() -> None:
     plan = _evaluate_straight_discard(hand, mods, deck)
     assert plan is not None and plan.action == "discard" and plan.hand_name == "弃牌搏连环", plan
     mv = decide_move(hand, mods, 0, 5000, plays_left=3, discards_left=3, deck=deck)
-    assert mv.action == "discard" and mv.hand_name == "弃牌搏连环", mv
+    assert mv.action == "discard" and ("连环" in mv.hand_name or "MC弃牌" in mv.hand_name), mv
+
+    # Repro 16:04:53 L2-D1 R11 (3 plays left, 5 discards, weak pair < 4000*0.85): MUST discard, not spam 成对!
+    import time
+    r11_hand = [
+        Card("10", "R", slot=0), Card("10", "S", slot=1),
+        Card("A", "M", slot=2), Card("K", "M", slot=3),
+        Card("Q", "M", slot=4), Card("7", "F", slot=5),
+        Card("4", "S", slot=6), Card("2", "F", slot=7),
+    ]
+    m_r11 = ModifierState(owned_rules={"shuang_zi_crown": 1, "er_jin_crown": 1, "tong_le_crown": 1})
+    m_r11.upgrade("成对", 45, 6)
+    m_r11.upgrade("同族", 60, 12)
+    t0 = time.perf_counter()
+    mv_r11 = decide_move(r11_hand, m_r11, 0, 12000, plays_left=3, discards_left=5, deck=DeckTracker())
+    dt_ms = (time.perf_counter() - t0) * 1000
+    assert mv_r11.action == "discard", (mv_r11, dt_ms)
+    assert dt_ms < 250, f"MC solver too slow: {dt_ms:.1f} ms"
+    print(f"  [PASS] R11 MC discard in {dt_ms:.1f} ms: {mv_r11.reason}")
 
     # 0 discards left, >=2 plays left, weak 散证 vs big deficit -> pseudo-discard 5 off-suit cards!
     flush_dig = [

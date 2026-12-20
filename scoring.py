@@ -34,6 +34,7 @@ ITEM_TO_RULE: Dict[str, str] = {
     "饱和集": "bao_he_ji",            # 5张均参与计分 +4 可信度
     "二进之冠": "er_jin_crown",       # 仅2张参与计分 +15 可信度
     "公信之冠": "gong_xin_crown",     # 牌型等级总和 ×2 加至可信度
+    "双子之冠": "shuang_zi_crown",    # 成对类型 +8 可信度（16:05 实测 + cards.json 验证）
 }
 
 # Each rule receives (hand_name, scoring_cards, mods, count) and returns (rumor_add, cred_add, cred_mult).
@@ -133,6 +134,10 @@ def _rule_er_jin(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tupl
     return (0, 15.0 * cnt, 1.0) if len(sc) == 2 else (0, 0.0, 1.0)
 
 
+def _rule_shuang_zi(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    return (0, 8.0 * cnt, 1.0) if hn in ("成对", "双发", "三条", "三二互证", "四条") else (0, 0.0, 1.0)
+
+
 def _rule_gong_xin(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
     total_lv = sum(st.level for st in mods.hand_levels.values())
     return (0, float(2 * total_lv * cnt), 1.0)
@@ -162,6 +167,7 @@ MODIFIER_RULES: Dict[str, RuleFn] = {
     "bao_he_ji": _rule_bao_he,
     "er_jin_crown": _rule_er_jin,
     "gong_xin_crown": _rule_gong_xin,
+    "shuang_zi_crown": _rule_shuang_zi,
 }
 
 
