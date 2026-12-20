@@ -139,7 +139,29 @@ def check_straight_solver() -> None:
     assert plan is not None and plan.action == "discard" and plan.hand_name == "弃牌搏连环", plan
     mv = decide_move(hand, mods, 0, 5000, plays_left=3, discards_left=3, deck=deck)
     assert mv.action == "discard" and mv.hand_name == "弃牌搏连环", mv
-    print(f"  [PASS] straight draw plan: {plan.reason}")
+
+    # 0 discards left, >=2 plays left, weak 散证 vs big deficit -> pseudo-discard 5 off-suit cards!
+    flush_dig = [
+        Card("A", "R", slot=0), Card("Q", "R", slot=1), Card("9", "R", slot=2),
+        Card("2", "S", slot=3), Card("4", "F", slot=4), Card("7", "M", slot=5),
+        Card("8", "S", slot=6), Card("J", "F", slot=7),
+    ]
+    mods_fl = ModifierState(owned_rules={"tong_le_crown": 1})
+    mods_fl.upgrade("同族", 30, 6)
+    mv_dig = decide_move(flush_dig, mods_fl, 11900, 16000, plays_left=2, discards_left=0, deck=DeckTracker())
+    assert mv_dig.action == "play" and len(mv_dig.cards) == 5 and all(c.suit != "R" for c in mv_dig.cards), mv_dig
+    # Weak wheel straight (260) vs 4100 deficit with huge flush EV (>2.5x) should also dig!
+    wheel_dig = [
+        Card("A", "R", slot=0), Card("Q", "R", slot=1), Card("9", "R", slot=2),
+        Card("2", "S", slot=3), Card("3", "F", slot=4), Card("4", "M", slot=5),
+        Card("5", "S", slot=6), Card("7", "F", slot=7),
+    ]
+    mv_wdig = decide_move(wheel_dig, mods_fl, 11900, 16000, plays_left=2, discards_left=0, deck=DeckTracker())
+    assert mv_wdig.action == "play" and "滤牌" in mv_wdig.hand_name and all(c.suit != "R" for c in mv_wdig.cards), mv_wdig
+    # Final play (plays_left=1) must NOT pseudo-discard; play highest scoring hand directly.
+    mv_last = decide_move(flush_dig, mods_fl, 11900, 16000, plays_left=1, discards_left=0, deck=DeckTracker())
+    assert mv_last.action == "play" and "滤牌" not in mv_last.hand_name, mv_last
+    print(f"  [PASS] straight draw plan: {plan.reason} | 0-disc dump={mv_dig.hand_name} ({len(mv_dig.cards)} cards)")
 
 
 def check_catalog_cleanup() -> None:

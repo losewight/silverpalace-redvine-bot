@@ -341,6 +341,38 @@ def decide_move(
             ):
                 return best_disc
 
+    # No discards left, >=2 plays remaining, and best play is a weak non-lethal (e.g. 散证 vs big deficit):
+    # dump up to 5 non-matching trash cards as a pseudo-discard to dig for a winning flush/straight.
+    needed_per_play = remaining_needed / max(1, plays_left)
+    if discards_left == 0 and plays_left >= 2 and (
+        play_ev.hand_name == "散证" or play_ev.score < needed_per_play * 0.45
+    ):
+        dump_candidates: List[MovePlan] = []
+        fp = _evaluate_flush_discard(hand, mods, deck)
+        if fp is not None:
+            dump_candidates.append(fp)
+        sp = _evaluate_straight_discard(hand, mods, deck)
+        if sp is not None:
+            dump_candidates.append(sp)
+        pp = _evaluate_pair_discard(hand, mods, deck)
+        if pp is not None:
+            dump_candidates.append(pp)
+        if dump_candidates:
+            best_dump = max(dump_candidates, key=lambda p: p.expected_score)
+            strong_ev = best_dump.expected_score > play_ev.score * 2.5 and play_ev.score < needed_per_play * 0.25
+            if (len(best_dump.cards) > len(play_cards) and best_dump.expected_score > play_ev.score * 1.15) or strong_ev:
+                ev_dump = score_hand(best_dump.cards, mods)
+                return MovePlan(
+                    action="play",
+                    slots=[c.slot for c in best_dump.cards],
+                    cards=best_dump.cards,
+                    expected_score=float(ev_dump.score),
+                    hand_name=f"{ev_dump.hand_name}(滤牌)",
+                    is_lethal=ev_dump.score > remaining_needed,
+                    reason=f"0弃牌且余{plays_left}手，垫{len(best_dump.cards)}张废牌：{best_dump.reason}",
+                    verified=ev_dump.verified,
+                )
+
     return MovePlan(
         action="play",
         slots=[c.slot for c in play_cards],

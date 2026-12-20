@@ -240,6 +240,12 @@ def play_current_round(
             time.sleep(0.5)
             continue
         if screen == "shop":
+            # Confirm shop persists for 0.25s so defeat/settlement flashes don't masquerade as shop.
+            time.sleep(0.25)
+            arr_s, im_s = grabber.grab(prefer_mss=True)
+            if detect_screen(arr_s) != "shop":
+                continue
+            arr, im = arr_s, im_s
             hud = parse_hud_numbers(im, "shop", ocr)
             if hud.get("clues_num") is not None:
                 state.clues = int(hud["clues_num"])
