@@ -92,8 +92,9 @@ def run_campaign(
     layers_checked_cleared = 0
 
     def _handle_defeat() -> Optional[Dict[str, Any]]:
-        nonlocal state, defeats, soft_streak
+        nonlocal state, defeats, soft_streak, victory_stage_counted
         soft_streak = 0
+        victory_stage_counted = False
         defeats += 1
         append_event_log(log_path, {"event": "defeat", "difficulty": state.difficulty, "round": state.round, "defeats": defeats, "stages_cleared": stages_cleared, "rounds_cleared": rounds_cleared})
         rr = handle_reward_screen(client, grabber, ocr, state, "defeat", keep_stamina=keep_stamina, log_path=log_path)
@@ -105,11 +106,13 @@ def run_campaign(
         return None
 
     def _handle_victory(im: Image.Image) -> Optional[Dict[str, Any]]:
-        nonlocal stages_cleared, soft_streak
+        nonlocal stages_cleared, soft_streak, victory_stage_counted
         soft_streak = 0
-        stages_cleared += 1
         stamina = parse_stamina(im, ocr, "reward")
-        append_event_log(log_path, {"event": "stage_cleared", "difficulty": state.difficulty, "stamina": list(stamina) if stamina else None})
+        if not victory_stage_counted:
+            stages_cleared += 1
+            victory_stage_counted = True
+            append_event_log(log_path, {"event": "stage_cleared", "difficulty": state.difficulty, "stamina": list(stamina) if stamina else None})
         rr = handle_reward_screen(client, grabber, ocr, state, "reward", keep_stamina=keep_stamina, log_path=log_path)
         if rr.get("status") != "ok":
             return rr
@@ -120,6 +123,8 @@ def run_campaign(
     driver_err_since = time.monotonic()
     topmost_block_streak = 0
     victory_settle_streak = 0
+    victory_stage_counted = False
+    pending_new_layer = False
     layer_switch_wait_until = 0.0
     last_cleared_sig: Optional[str] = None
     same_layer_presses = 0
@@ -256,6 +261,7 @@ def run_campaign(
 
             if scr == "char_select":
                 unknown_streak = 0
+                victory_stage_counted = False
                 cleared = parse_cleared_progress(lines)
                 stamina = parse_stamina(im, ocr, "char_select")
                 append_event_log(log_path, {"event": "char_select", "cleared": cleared, "stamina": stamina, "layers_cleared": layers_checked_cleared})
@@ -267,7 +273,7 @@ def run_campaign(
                     sig = "".join(getattr(ln, "compact", "") for ln in lines)[:120]
                     if sig and sig == last_cleared_sig:
                         same_layer_presses += 1
-                        if same_layer_presses >= 3:
+                        if same_layer_presses >= 4:
                             out = {"status": "next_layer_locked_or_unavailable", "layers_cleared": layers_checked_cleared, "stages_cleared": stages_cleared, "rounds_cleared": rounds_cleared, "stamina": list(stamina) if stamina else None}
                             append_event_log(log_path, out)
                             return out
@@ -279,9 +285,19 @@ def run_campaign(
                         out = {"status": "all_cleared", "layers_cleared": layers_checked_cleared, "stages_cleared": stages_cleared, "rounds_cleared": rounds_cleared, "stamina": list(stamina) if stamina else None}
                         append_event_log(log_path, out)
                         return out
+                    pending_new_layer = True
                     client.bring_to_front()
                     time.sleep(0.15)
-                    client.call("press_key", {"pid": client.pid, "window_id": client.window_id, "key": "e", "delivery_mode": "foreground"})
+                    if same_layer_presses == 1:
+                        method = "arrow_click"
+                        client.batch_clicks([ui_point("char_next_layer", arr.shape[0])], delay_ms=0)
+                    elif same_layer_presses == 2:
+                        method = "key_e"
+                        client.call("press_key", {"pid": client.pid, "window_id": client.window_id, "key": "e", "delivery_mode": "foreground"})
+                    else:
+                        method = "card_click"
+                        client.batch_clicks([ui_point("char_card_next", arr.shape[0])], delay_ms=0)
+                    append_event_log(log_path, {"event": "char_layer_switch_attempt", "method": method, "attempt": same_layer_presses})
                     layer_switch_wait_until = time.monotonic() + 2.0
                     time.sleep(1.0)
                     continue
@@ -304,6 +320,7 @@ def run_campaign(
 
             if scr == "stage_select":
                 unknown_streak = 0
+                victory_stage_counted = False
                 if find_text_center(lines, "继续游戏", prefer_bottom=True) is not None:
                     cr = ocr_click_target(client, grabber, ocr, state, "继续游戏", prefer_bottom=True)
                     if cr.get("status") != "ok":
@@ -320,9 +337,17 @@ def run_campaign(
                 if cr.get("status") != "ok":
                     return cr
                 next_diff_idx = state.round_total
-                state = RunState(difficulty=_next_difficulty_label(state.difficulty, prev_round_total=next_diff_idx), speed_checked=state.speed_checked)
+                if pending_new_layer:
+                    m_ly = re.match(r"L(\d+)-D\d+$", state.difficulty)
+                    next_layer = (int(m_ly.group(1)) + 1) if m_ly else max(2, layers_checked_cleared + 1)
+                    next_diff = f"L{next_layer}-D1"
+                    pending_new_layer = False
+                    append_event_log(log_path, {"event": "layer_switched", "new_difficulty": next_diff})
+                else:
+                    next_diff = _next_difficulty_label(state.difficulty, prev_round_total=next_diff_idx)
+                state = RunState(difficulty=next_diff, speed_checked=state.speed_checked)
                 save_state(state, state_path)
-                append_event_log(log_path, {"event": "started_next_stage", "prev_round_total": next_diff_idx, "stamina": stamina})
+                append_event_log(log_path, {"event": "started_next_stage", "difficulty": next_diff, "prev_round_total": next_diff_idx, "stamina": stamina})
                 time.sleep(2.2)
                 continue
 

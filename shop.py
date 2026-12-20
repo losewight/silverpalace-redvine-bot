@@ -31,7 +31,7 @@ def pick_auto_shop_item(items: List[Any], state: RunState) -> Optional[Any]:
     rules = m.owned_rules or {}
     has_straight_build = bool(rules.get("shun_yu_cong") or rules.get("liu_tang_crown") or m.inherit_crown)
     has_tp_build = bool(m.tacit_crown or rules.get("jing_zhong_crown"))
-    has_flush_build = bool(m.bloodline_crown or rules.get("tong_le_crown"))
+    has_flush_build = bool(m.bloodline_crown or rules.get("tong_le_crown") or rules.get("qin_yu_ai"))
     best = None
     best_prio = 0
     for it in items:
@@ -40,17 +40,19 @@ def pick_auto_shop_item(items: List[Any], state: RunState) -> Optional[Any]:
         meta = SHOP_CATALOG.get(it.name, {})
         if not meta.get("auto", False):
             continue
+        if it.name == "溢流" and min(20, (clues - it.price) * 2) <= clues:
+            continue
         if meta.get("kind") == "insider" and m.insider_count >= m.insider_cap:
             if "狂热" not in getattr(it, "raw_text", ""):
                 continue
         if it.name == "孤独拉格" and m.insider_count < m.insider_cap and clues <= 6 and state.round <= 4:
             continue
         prio = int(meta.get("priority", 0))
-        if has_straight_build and it.name in ("五月拉格", "流淌之冠", "承继之冠", "顺与从"):
+        if has_straight_build and it.name in ("五月拉格", "流淌之冠", "承继之冠", "顺与从", "节律之冠"):
             prio += 20
         if has_tp_build and it.name in ("双料拉格", "默契之冠", "镜中之冠"):
             prio += 18
-        if has_flush_build and it.name in ("同心拉格", "同乐之冠", "血亲之冠"):
+        if has_flush_build and it.name in ("同心拉格", "同乐之冠", "血亲之冠", "亲与爱"):
             prio += 18
         if meta.get("kind") == "insider":
             desc = getattr(it, "raw_text", "")
@@ -269,11 +271,27 @@ def shop_refresh(
     client.bring_to_front()
     time.sleep(0.08)
     client.batch_clicks([ui_point("shop_refresh", arr.shape[0])], delay_ms=0)
-    time.sleep(0.35)
+    time.sleep(0.45)
     arr2, im2 = grabber.grab(prefer_mss=True)
     hud_after = parse_hud_numbers(im2, "shop", ocr)
     clues_after = hud_after.get("clues_num")
-    if clues_after is not None:
+    if clues_before is not None and (clues_after is None or clues_before - clues_after != 4):
+        # Shop clue HUD animates/rolls on refresh (fixed cost = 4); re-read before trusting.
+        prev_cand = clues_after
+        for _ in range(2):
+            time.sleep(0.30)
+            _, im_r = grabber.grab(prefer_mss=True)
+            if detect_screen(np.asarray(im_r)) != "shop":
+                break
+            hud_r = parse_hud_numbers(im_r, "shop", ocr)
+            c_r = hud_r.get("clues_num")
+            if c_r is not None:
+                im2 = im_r
+                clues_after = c_r
+                if clues_before - c_r == 4 or (prev_cand is not None and c_r == prev_cand):
+                    break
+                prev_cand = c_r
+    if clues_after is not None and (clues_before is None or clues_after <= clues_before):
         state.clues = clues_after
     items_after, warns = parse_shop_items(im2, ocr, include_desc=True)
     sig_after = [(it.index, it.name) for it in items_after]

@@ -91,6 +91,8 @@ UI_POINTS: Dict[str, Tuple[int, int]] = {
     "reward_plus": (1128, 529),
     "popup_confirm_fallback": (960, 1009),
     "victory_settle_fallback": (700, 968),
+    "char_next_layer": (1854, 533),
+    "char_card_next": (1250, 420),
 }
 
 # Safety blacklist rectangles (x0, y0, x1, y1) in 1920x1080 client space

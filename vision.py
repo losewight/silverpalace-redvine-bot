@@ -53,6 +53,7 @@ SUIT_CENTROIDS: Dict[str, np.ndarray] = {
 # Known shop items catalog (priority order, higher = buy first; auto=False = interactive/untested).
 SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "孪生之冠": {"kind": "insider", "priority": 100, "auto": True},
+    "亲与爱":   {"kind": "insider", "priority": 97,  "auto": True},  # 同族 x2 可信度
     "顺与从":   {"kind": "insider", "priority": 96,  "auto": True},  # 连环 x3 可信度
     "同谋":     {"kind": "insider", "priority": 95,  "auto": True},
     "互斥集":   {"kind": "insider", "priority": 88,  "auto": True},
@@ -63,14 +64,22 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "流淌之冠": {"kind": "insider", "priority": 82,  "auto": True},  # 连环 +12 可信度
     "双射之冠": {"kind": "insider", "priority": 82,  "auto": True},  # 成对成长 +8 可信度
     "血亲之冠": {"kind": "insider", "priority": 80,  "auto": True},
+    "首秀":     {"kind": "insider", "priority": 80,  "auto": True},  # 计分时人物传闻 +6 可信度
+    "挑剔":     {"kind": "insider", "priority": 78,  "auto": True},  # 弃牌次数 +1
+    "储君之冠": {"kind": "insider", "priority": 76,  "auto": True},  # 每张未强化传闻 +3 传闻 +2 可信度
+    "溢流":     {"kind": "economy", "priority": 75,  "auto": True},  # 秘密线索加倍最高20（shop.py 校验净赚）
     "琥珀拉格": {"kind": "lager",   "priority": 75,  "auto": True, "upgrade": ("成对", 15, 2)},
     "双料拉格": {"kind": "lager",   "priority": 74,  "auto": True, "upgrade": ("双发", 20, 2)},
     "同心拉格": {"kind": "lager",   "priority": 72,  "auto": True, "upgrade": ("同族", 15, 3)},
+    "三位之冠": {"kind": "insider", "priority": 72,  "auto": True},  # 包含三方类型 +80 传闻
+    "节律之冠": {"kind": "insider", "priority": 72,  "auto": True},  # 连环成长 +15 传闻
     "三花拉格": {"kind": "lager",   "priority": 70,  "auto": True, "upgrade": ("三条", 20, 2)},
+    "安可":     {"kind": "insider", "priority": 70,  "auto": True},  # 人物传闻额外触发 1 次
     # OCR garble alias: resolved by description text at buy time.
     "过花拉粕": {"kind": "lager",   "priority": 70,  "auto": True, "upgrade": None},
     "公信之冠": {"kind": "insider", "priority": 68,  "auto": True},  # 牌型等级总和 x2 加至可信度
     "双子之冠": {"kind": "insider", "priority": 66,  "auto": True},  # +8 可信度
+    "高等教育": {"kind": "insider", "priority": 65,  "auto": True},  # 打出牌型每1级 +15 传闻
     "穷途之冠": {"kind": "insider", "priority": 64,  "auto": True},  # 剩余弃牌>=2 时 +15 可信度
     "二进之冠": {"kind": "insider", "priority": 62,  "auto": True},  # 仅2张计分时 +15 可信度
     "五月拉格": {"kind": "lager",   "priority": 60,  "auto": True, "upgrade": ("连环", 30, 3)},
@@ -94,6 +103,13 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "嬗变":     {"kind": "select",  "priority": 0,   "auto": False},
     "赋权":     {"kind": "select",  "priority": 0,   "auto": False},
     "机遇":     {"kind": "select",  "priority": 0,   "auto": False},
+    "衰变":     {"kind": "select",  "priority": 0,   "auto": False},  # 摧毁最多2张选定传闻
+    "枷锁":     {"kind": "select",  "priority": 0,   "auto": False},  # 挟持印记：回合结束留手牌 +3 线索
+    "炼金":     {"kind": "select",  "priority": 0,   "auto": False},  # 形变印记：任意花色
+    "振翅":     {"kind": "select",  "priority": 0,   "auto": False},  # 最多3张转羽毛
+    "趋光":     {"kind": "select",  "priority": 0,   "auto": False},  # 最多3张转月牙
+    "强盗":     {"kind": "insider", "priority": 0,   "auto": False},  # 摧毁成长，自动不买衰变故跳过
+    "混沌召唤": {"kind": "insider", "priority": 0,   "auto": False},  # 塞混沌牌会稀释牌组
     "背叛者":   {"kind": "insider", "priority": 0,   "auto": False},
 }
 
@@ -102,6 +118,9 @@ _SHOP_ALIASES: Dict[str, str] = {
     "五目拉": "五月拉格",
     "众之冠": "众者之冠",
     "尾之冠": "衔尾之冠",
+    "强盜": "强盗",
+    "「强盗": "强盗",
+    "首秀：宀，乛": "首秀",
 }
 _DESC_HAND_MAP: Tuple[Tuple[str, str], ...] = (
     ("三二互证", "三二互证"),
@@ -144,10 +163,23 @@ _DESC_KEYWORD_NAMES: Tuple[Tuple[str, str], ...] = (
     ("转换为月牙", "趋光"),
     ("连环类型x3可信度", "顺与从"),
     ("连环类型十12可信度", "流淌之冠"),
+    ("连环类型+12可信度", "流淌之冠"),
     ("同族类型十10可信度", "同乐之冠"),
+    ("同族类型+10可信度", "同乐之冠"),
     ("双发类型十10可信度", "镜中之冠"),
+    ("双发类型+10可信度", "镜中之冠"),
     ("双发类型十60传闻", "默契之冠"),
+    ("双发类型+60传闻", "默契之冠"),
     ("三方类型十12可信度", "众者之冠"),
+    ("三方类型+12可信度", "众者之冠"),
+    ("给予x2可", "亲与爱"),
+    ("给予2可", "亲与爱"),
+    ("包含三方类型", "三位之冠"),
+    ("未强化的传闻", "储君之冠"),
+    ("人物传闻将额外触发1次", "安可"),
+    ("弃牌次数+1", "挑剔"),
+    ("弃牌次数十1", "挑剔"),
+    ("每有1级", "高等教育"),
     ("秘密线索数量加倍", "溢流"),
 )
 

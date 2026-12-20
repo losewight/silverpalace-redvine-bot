@@ -11,8 +11,9 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from models import Card, ModifierState
+from models import Card, ModifierState, ShopItem
 from scoring import score_hand
+from shop import pick_auto_shop_item
 from solver import DeckTracker, _evaluate_straight_discard, decide_move
 from state import RunState
 from vision import match_shop_catalog, parse_item_edition, parse_lager_upgrade
@@ -60,6 +61,40 @@ def check_rules_and_state() -> None:
     assert score_hand([Card("10", "R"), Card("10", "S"), Card("4", "F"), Card("4", "M")], m_tc).score == (40 + 60 + 28) * 2
     assert score_hand([Card("10", "R"), Card("10", "S")], m_tc).score == 100
 
+    # 亲与爱 (同族/同花顺 x2 cred)
+    m_qya = ModifierState(owned_rules={"qin_yu_ai": 1})
+    fl = [Card("A", "R"), Card("K", "R"), Card("Q", "R"), Card("J", "R"), Card("9", "R")]
+    assert score_hand(fl, m_qya).cred_total == 12.0
+    assert score_hand([Card("10", "R"), Card("10", "S")], m_qya).cred_total == 2.0
+
+    # 三位之冠 (三条/三二互证 +80 rumor)
+    m_sw = ModifierState(owned_rules={"san_wei_crown": 1})
+    assert score_hand([Card("7", "R"), Card("7", "S"), Card("7", "F")], m_sw).rumor_total == 40 + 21 + 80
+
+    # 储君之冠 (+3 rumor, +2 cred per scoring card)
+    m_cj = ModifierState(owned_rules={"chu_jun_crown": 1})
+    ev_cj = score_hand([Card("10", "R"), Card("10", "S")], m_cj)
+    assert ev_cj.rumor_total == 30 + 20 + 6 and ev_cj.cred_total == 2.0 + 4.0, ev_cj
+
+    # 首秀 (+6 cred per face card) & 安可 (+10 rumor conservative per face card)
+    m_face = ModifierState(owned_rules={"shou_xiu": 1, "an_ke": 1})
+    ev_face = score_hand([Card("K", "R"), Card("K", "S")], m_face)
+    assert ev_face.rumor_total == 30 + 20 + 20 and ev_face.cred_total == 2.0 + 12.0, ev_face
+
+    # 高等教育 (+15 rumor * hand level)
+    m_gd = ModifierState(owned_rules={"gao_deng_jiao_yu": 1})
+    m_gd.hand_levels["成对"].level = 3
+    assert score_hand([Card("10", "R"), Card("10", "S")], m_gd).rumor_total == 30 + 20 + 45
+
+    # 溢流 profitability guard in pick_auto_shop_item: only buy when min(20, (clues-price)*2) > clues
+    yi_liu = ShopItem(index=0, name="溢流", raw_text="秘密线索数量加倍，最高20", price=4, buy_center=(0, 0), ocr_box=(0, 0, 1, 1), is_known=True)
+    st_low = RunState(clues=8)
+    assert pick_auto_shop_item([yi_liu], st_low) is None
+    st_ok = RunState(clues=10)
+    assert pick_auto_shop_item([yi_liu], st_ok) is yi_liu
+    st_cap = RunState(clues=20)
+    assert pick_auto_shop_item([yi_liu], st_cap) is None
+
     # RunState owned_items + owned_rules persistence
     st = RunState(difficulty="L1-D7")
     st.apply_purchase("顺与从", "insider", edition_rumor=50, price=8, desc="打出的传闻连环类型 x3可信度")
@@ -98,12 +133,17 @@ def check_catalog_cleanup() -> None:
         ("之冠", "", False),
         ("拉格", "", False),
         ("过花拉粕", "方等级， 20传闻+2可信", True),
-        ("衮父", "摧毁最多2张选定传闻", False),
+        ("衮父", "摧毁最多2张选定传闻", True),
         ("偶数至上上～．《人丿亠廴宀", "计分时，打出的偶数传闻〈10、8、6、4、 2）将额外触发1次", False),
         ("众之冠", "打出的传闻包含三方类型+12可信度", True),
         ("顺与从", "打出的传闻连环类型 x3可信度", True),
         ("同乐之冠", "打出的传闻同族类型 十10可信度", True),
         ("流淌之冠", "打出的传闻连环类型 十12可信度", True),
+        ("乱码标题", "打出的传闻同族类型+10可信度", True),
+        ("乱码标题", "如果打出的传闻包含同族类型，则给予x2可信度", True),
+        ("强盜", "每摧毁一张传闻，该知情者获得+20传闻", True),
+        ("首秀：宀，乛", "计分时，人物传闻 +6可信度", True),
+        ("溢流", "秘密线索数量加倍，最高20", True),
     ]
     for raw, desc, exp_known in cases:
         nm, known = match_shop_catalog(raw, desc)
@@ -114,6 +154,14 @@ def check_catalog_cleanup() -> None:
             assert nm == "偶数至上", nm
         if raw == "过花拉粕":
             assert nm == "三花拉格", nm
+        if desc == "打出的传闻同族类型+10可信度":
+            assert nm == "同乐之冠", nm
+        if "给予x2可信度" in desc:
+            assert nm == "亲与爱", nm
+        if raw == "强盜":
+            assert nm == "强盗", nm
+        if raw == "首秀：宀，乛":
+            assert nm == "首秀", nm
     assert parse_lager_upgrade("提升族中秘闻等级，+40传闻十5可信度") == ("同花顺", 40, 5)
     assert parse_item_edition("怵悦：可信度×1．5 狂热：知情者上限+1")["insider_cap_bonus"] == 1
     print("  [PASS] shop OCR noise cleanup & alias resolution")
