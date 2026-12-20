@@ -9,33 +9,38 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image
 
+from coords import (
+    BLACKLIST_RECTS,
+    CARD_INTERIOR_Y,
+    CLIENT_H,
+    CLIENT_W,
+    HUD_ROIS,
+    RAISED_TOP_Y,
+    RAISED_Y0,
+    RAISED_Y1,
+    SHOP_SLOTS,
+    SLOT_STARTS,
+    SLOT_W,
+    SUPPORTED_CLIENT_H_RANGE,
+    UI_POINTS,
+    UNRAISED_Y0,
+    UNRAISED_Y1,
+    dy_bot,
+    dy_mid,
+    shift_box,
+    slot_click_point,
+    to_client_frame,
+    ui_point,
+)
 from models import Card, ShopItem
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_DIR = os.path.join(SCRIPT_DIR, "templates")
 
-# Reference window capture size from cua-driver (1920x1237, 16:10).
-# At 1920x1117 (16:9), top-anchored UI is identical, bottom-anchored UI shifts by dy_bot = h - 1237 (-120px),
-# and center-anchored modals (e.g. shop) shift by dy_mid = (h - 1237) // 2 (-60px).
-EXPECTED_W = 1920
-EXPECTED_H = 1237
-SUPPORTED_H_RANGE = (1080, 1280)
-
-
-def _dy_bot(h: int) -> int:
-    return h - EXPECTED_H
-
-
-def _dy_mid(h: int) -> int:
-    return (h - EXPECTED_H) // 2
-
-# Exact 8 right-aligned card slot X boundaries measured on s67.png (width = 110px, pitch = 110.5px)
-SLOT_STARTS: Tuple[int, ...] = (527, 638, 748, 858, 969, 1079, 1190, 1300)
-SLOT_W = 110
-UNRAISED_Y0 = 962
-UNRAISED_Y1 = 1131
-RAISED_Y0 = 910
-RAISED_Y1 = 1089
+# Backward-compatible aliases (canonical space is 1920x1080 client area)
+EXPECTED_W = CLIENT_W
+EXPECTED_H = CLIENT_H
+SUPPORTED_H_RANGE = SUPPORTED_CLIENT_H_RANGE
 
 # Verified suit RGB centroids across 266 unraised cards (zero overlap, std < 4.3)
 SUIT_CENTROIDS: Dict[str, np.ndarray] = {
@@ -45,58 +50,10 @@ SUIT_CENTROIDS: Dict[str, np.ndarray] = {
     "M": np.array([210.5, 180.5, 108.5], dtype=np.float32), # 月牙 Moon (gold)
 }
 
-# Verified UI button coordinates (1920x1237 window-local pixels)
-UI_POINTS: Dict[str, Tuple[int, int]] = {
-    "play": (1220, 850),
-    "discard": (655, 848),
-    "reset": (325, 975),
-    "sort": (325, 1045),
-    "speed_toggle": (206, 95),
-    "blank_continue": (300, 300),
-    "shop_next_round": (1205, 1125),
-    "shop_refresh": (748, 1124),
-    "shop_buy_0": (858, 573),
-    "shop_buy_1": (1398, 573),
-    "shop_buy_2": (858, 795),
-    "shop_buy_3": (1398, 795),
-    # Defeat / victory reward modal chest selector (center-anchored, 1237-base)
-    "reward_minus": (795, 626),
-    "reward_plus": (1128, 626),
-}
-
-# Safety blacklist rectangles (x0, y0, x1, y1) — never click unless explicitly overridden
-BLACKLIST_RECTS: Dict[str, Tuple[int, int, int, int]] = {
-    "exit_door_icon": (40, 65, 110, 120),
-    "stamina_plus": (1820, 75, 1885, 125),
-}
-
-# Shop 4-card title/price ROIs (measured on s50.png)
-SHOP_SLOTS: Tuple[Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int], Tuple[int, int]], ...] = (
-    # (title_box, buy_btn_box, buy_center)
-    ((595, 388, 760, 428), (775, 553, 935, 594), (858, 573)),
-    ((1135, 388, 1300, 428), (1315, 553, 1475, 594), (1398, 573)),
-    ((595, 610, 760, 650), (775, 775, 935, 816), (858, 795)),
-    ((1135, 610, 1300, 650), (1315, 775, 1475, 816), (1398, 795)),
-)
-
-# HUD ROIs for OCR parsing
-HUD_ROIS: Dict[str, Tuple[int, int, int, int]] = {
-    "round_hdr": (1640, 68, 1790, 140),
-    "our_score": (1545, 178, 1680, 212),
-    "opp_score": (1780, 178, 1898, 212),
-    "clues_num": (342, 72, 445, 118),
-    "clues_num_hand": (378, 76, 450, 118),
-    "clues_num_shop": (342, 82, 420, 122),
-    "insiders_hand": (265, 165, 385, 198),
-    "insiders_shop": (265, 315, 385, 348),
-    "play_btn": (1135, 825, 1300, 875),
-    "disc_btn": (615, 825, 755, 875),
-    "speed_btn": (168, 70, 240, 118),
-}
-
 # Known shop items catalog (priority order, higher = buy first; auto=False = interactive/untested).
 SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "孪生之冠": {"kind": "insider", "priority": 100, "auto": True},
+    "亲与爱":   {"kind": "insider", "priority": 97,  "auto": True},  # 同族 x2 可信度
     "顺与从":   {"kind": "insider", "priority": 96,  "auto": True},  # 连环 x3 可信度
     "同谋":     {"kind": "insider", "priority": 95,  "auto": True},
     "互斥集":   {"kind": "insider", "priority": 88,  "auto": True},
@@ -107,19 +64,26 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "流淌之冠": {"kind": "insider", "priority": 82,  "auto": True},  # 连环 +12 可信度
     "双射之冠": {"kind": "insider", "priority": 82,  "auto": True},  # 成对成长 +8 可信度
     "血亲之冠": {"kind": "insider", "priority": 80,  "auto": True},
+    "首秀":     {"kind": "insider", "priority": 80,  "auto": True},  # 计分时人物传闻 +6 可信度
+    "挑剔":     {"kind": "insider", "priority": 78,  "auto": True},  # 弃牌次数 +1
+    "储君之冠": {"kind": "insider", "priority": 76,  "auto": True},  # 每张未强化传闻 +3 传闻 +2 可信度
+    "溢流":     {"kind": "economy", "priority": 75,  "auto": True},  # 秘密线索加倍最高20（shop.py 校验净赚）
     "琥珀拉格": {"kind": "lager",   "priority": 75,  "auto": True, "upgrade": ("成对", 15, 2)},
     "双料拉格": {"kind": "lager",   "priority": 74,  "auto": True, "upgrade": ("双发", 20, 2)},
     "同心拉格": {"kind": "lager",   "priority": 72,  "auto": True, "upgrade": ("同族", 15, 3)},
+    "三位之冠": {"kind": "insider", "priority": 72,  "auto": True},  # 包含三方类型 +80 传闻
+    "节律之冠": {"kind": "insider", "priority": 72,  "auto": True},  # 连环成长 +15 传闻
     "三花拉格": {"kind": "lager",   "priority": 70,  "auto": True, "upgrade": ("三条", 20, 2)},
-    # OCR garble alias: seen desc 「方等级，20传闻+2可信」(三花拉格 -> 三条, NOT 双发!). Keep upgrade=None so
-    # shop description parsing determines the true hand type at buy time.
+    "安可":     {"kind": "insider", "priority": 70,  "auto": True},  # 人物传闻额外触发 1 次
+    # OCR garble alias: resolved by description text at buy time.
     "过花拉粕": {"kind": "lager",   "priority": 70,  "auto": True, "upgrade": None},
     "公信之冠": {"kind": "insider", "priority": 68,  "auto": True},  # 牌型等级总和 x2 加至可信度
     "双子之冠": {"kind": "insider", "priority": 66,  "auto": True},  # +8 可信度
+    "高等教育": {"kind": "insider", "priority": 65,  "auto": True},  # 打出牌型每1级 +15 传闻
     "穷途之冠": {"kind": "insider", "priority": 64,  "auto": True},  # 剩余弃牌>=2 时 +15 可信度
     "二进之冠": {"kind": "insider", "priority": 62,  "auto": True},  # 仅2张计分时 +15 可信度
     "五月拉格": {"kind": "lager",   "priority": 60,  "auto": True, "upgrade": ("连环", 30, 3)},
-    "五目拉":   {"kind": "lager",   "priority": 60,  "auto": True, "upgrade": ("连环", 30, 3)},  # OCR-truncated 五月拉格
+    "五目拉":   {"kind": "lager",   "priority": 60,  "auto": True, "upgrade": ("连环", 30, 3)},
     "白银生长": {"kind": "economy", "priority": 60,  "auto": True},
     "承继之冠": {"kind": "insider", "priority": 60,  "auto": True},
     "霜雪之冠": {"kind": "insider", "priority": 58,  "auto": True},  # 雪花花色 +3 可信度
@@ -128,11 +92,10 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "偶合之冠": {"kind": "insider", "priority": 55,  "auto": True},  # 偶数传闻 +4 可信度
     "饱和集":   {"kind": "insider", "priority": 55,  "auto": True},  # 5张均计分 +4 可信度
     "烟熏拉格": {"kind": "lager",   "priority": 52,  "auto": True, "upgrade": ("三二互证", 25, 3)},
-    # Log banners show 「提升四家族等级，+40传闻+4可信度」; preview bar confirms base mapping.
     "四彩拉格": {"kind": "lager",   "priority": 50,  "auto": True, "upgrade": ("四条", 40, 4)},
     "完美拉格": {"kind": "lager",   "priority": 45,  "auto": True, "upgrade": ("同花顺", 40, 5)},
     "孤独拉格": {"kind": "lager",   "priority": 40,  "auto": True, "upgrade": ("散证", 10, 2)},
-    # Untested / interactive card-selection items — do not auto-buy without selection workflow
+    # Untested / interactive card-selection items
     "威慑":     {"kind": "select",  "priority": 0,   "auto": False},
     "取悦":     {"kind": "select",  "priority": 0,   "auto": False},
     "矫饰":     {"kind": "select",  "priority": 0,   "auto": False},
@@ -140,15 +103,24 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "嬗变":     {"kind": "select",  "priority": 0,   "auto": False},
     "赋权":     {"kind": "select",  "priority": 0,   "auto": False},
     "机遇":     {"kind": "select",  "priority": 0,   "auto": False},
+    "衰变":     {"kind": "select",  "priority": 0,   "auto": False},  # 摧毁最多2张选定传闻
+    "枷锁":     {"kind": "select",  "priority": 0,   "auto": False},  # 挟持印记：回合结束留手牌 +3 线索
+    "炼金":     {"kind": "select",  "priority": 0,   "auto": False},  # 形变印记：任意花色
+    "振翅":     {"kind": "select",  "priority": 0,   "auto": False},  # 最多3张转羽毛
+    "趋光":     {"kind": "select",  "priority": 0,   "auto": False},  # 最多3张转月牙
+    "强盗":     {"kind": "insider", "priority": 0,   "auto": False},  # 摧毁成长，自动不买衰变故跳过
+    "混沌召唤": {"kind": "insider", "priority": 0,   "auto": False},  # 塞混沌牌会稀释牌组
     "背叛者":   {"kind": "insider", "priority": 0,   "auto": False},
 }
 
-# Explicit short/truncated OCR aliases (avoids generic 2-char suffix matches like "之冠" -> 孪生之冠).
 _GENERIC_SUFFIX_WORDS = frozenset({"之冠", "拉格", "拉粕", "传闻", "印记", "效果", "类型", "普通", "等级"})
 _SHOP_ALIASES: Dict[str, str] = {
     "五目拉": "五月拉格",
     "众之冠": "众者之冠",
     "尾之冠": "衔尾之冠",
+    "强盜": "强盗",
+    "「强盗": "强盗",
+    "首秀：宀，乛": "首秀",
 }
 _DESC_HAND_MAP: Tuple[Tuple[str, str], ...] = (
     ("三二互证", "三二互证"),
@@ -175,6 +147,54 @@ _DESC_LAGER_BY_HAND: Dict[str, str] = {
     "四条": "四彩拉格",
     "同花顺": "完美拉格",
 }
+_DESC_KEYWORD_NAMES: Tuple[Tuple[str, str], ...] = (
+    ("偶数传闻", "偶数至上"),
+    ("奇数传闻", "奇数至上"),
+    ("摧毁最多2张选定传闻", "衰变"),
+    ("添加献身印记", "献礼"),
+    ("添加劫夺印记", "升格"),
+    ("添加形变印记", "炼金"),
+    ("添加恐惧效果", "威慑"),
+    ("添加契机印记", "机遇"),
+    ("添加蛰伏印记", "熄迹"),
+    ("添加挟持印记", "枷锁"),
+    ("转换为羽毛", "振翅"),
+    ("转换为毛花色", "振翅"),
+    ("转换为月牙", "趋光"),
+    ("连环类型x3可信度", "顺与从"),
+    ("连环类型十12可信度", "流淌之冠"),
+    ("连环类型+12可信度", "流淌之冠"),
+    ("同族类型十10可信度", "同乐之冠"),
+    ("同族类型+10可信度", "同乐之冠"),
+    ("双发类型十10可信度", "镜中之冠"),
+    ("双发类型+10可信度", "镜中之冠"),
+    ("双发类型十60传闻", "默契之冠"),
+    ("双发类型+60传闻", "默契之冠"),
+    ("三方类型十12可信度", "众者之冠"),
+    ("三方类型+12可信度", "众者之冠"),
+    ("给予x2可", "亲与爱"),
+    ("给予2可", "亲与爱"),
+    ("包含三方类型", "三位之冠"),
+    ("未强化的传闻", "储君之冠"),
+    ("人物传闻将额外触发1次", "安可"),
+    ("弃牌次数+1", "挑剔"),
+    ("弃牌次数十1", "挑剔"),
+    ("每有1级", "高等教育"),
+    ("秘密线索数量加倍", "溢流"),
+)
+
+
+def _is_ppocr(ocr) -> bool:
+    return getattr(ocr, "name", "") == "ppocrv6"
+
+
+def _ocr_full_image(ocr, image: Image.Image, lang: str = "zh") -> List[object]:
+    if hasattr(ocr, "recognize_image"):
+        return ocr.recognize_image(image, lang=lang)
+    import tempfile
+    tmp_full = os.path.join(tempfile.gettempdir(), "redvine_ocr_full.png")
+    image.save(tmp_full)
+    return ocr.recognize_path(tmp_full, lang=lang)
 
 
 def parse_lager_upgrade(desc: str) -> Optional[Tuple[str, int, int]]:
@@ -193,7 +213,6 @@ def parse_lager_upgrade(desc: str) -> Optional[Tuple[str, int, int]]:
     mc = re.search(r"\+?(\d+)\s*可信", norm)
     if mr and mc:
         return (hand, int(mr.group(1)), int(mc.group(1)))
-    # Fall back to canonical deltas from catalog when OCR drops one number
     lname = _DESC_LAGER_BY_HAND.get(hand)
     if lname and lname in SHOP_CATALOG and SHOP_CATALOG[lname].get("upgrade"):
         return SHOP_CATALOG[lname]["upgrade"]  # type: ignore[return-value]
@@ -216,40 +235,11 @@ def parse_item_edition(desc: str) -> Dict[str, object]:
     return out
 
 
-_DESC_KEYWORD_NAMES: Tuple[Tuple[str, str], ...] = (
-    ("偶数传闻", "偶数至上"),
-    ("奇数传闻", "奇数至上"),
-    ("摧毁最多2张选定传闻", "衰变"),
-    ("添加献身印记", "献礼"),
-    ("添加劫夺印记", "升格"),
-    ("添加形变印记", "炼金"),
-    ("添加恐惧效果", "威慑"),
-    ("添加契机印记", "机遇"),
-    ("添加蛰伏印记", "熄迹"),
-    ("添加挟持印记", "枷锁"),
-    ("转换为羽毛", "振翅"),
-    ("转换为毛花色", "振翅"),
-    ("转换为月牙", "趋光"),
-    ("连环类型x3可信度", "顺与从"),
-    ("连环类型十12可信度", "流淌之冠"),
-    ("同族类型十10可信度", "同乐之冠"),
-    ("双发类型十10可信度", "镜中之冠"),
-    ("双发类型十60传闻", "默契之冠"),
-    ("三方类型十12可信度", "众者之冠"),
-    ("秘密线索数量加倍", "溢流"),
-)
-
-
 def match_shop_catalog(raw_name: str, desc: str = "") -> Tuple[str, bool]:
-    """Safely match an OCR'd shop title (and optional description) to SHOP_CATALOG.
-
-    Never lets a generic 2-char suffix like '之冠' or '拉格' match the first dict entry.
-    """
+    """Safely match an OCR'd shop title (and optional description) to SHOP_CATALOG."""
     cleaned = re.sub(r"^[，,。!！「『【\s]+|[上～．《人丿亠廴宀，,。!！？」』】\s]+$", "", raw_name or "").strip()
-    # Wait: preserve legitimate '至上' / '奇数至上' / '偶数至上' / '弃子之冠' when stripping trailing noise
     if raw_name and "至上" in raw_name and not cleaned.endswith("至上"):
         cleaned = re.sub(r"(至上).*$", r"\1", raw_name.strip())
-    # Resolve garbled/ambiguous lager titles from their description text first when available
     if cleaned in ("过花拉粕", "五目拉", "") or cleaned not in SHOP_CATALOG:
         up = parse_lager_upgrade(desc)
         if up is not None:
@@ -260,18 +250,15 @@ def match_shop_catalog(raw_name: str, desc: str = "") -> Tuple[str, bool]:
         return _SHOP_ALIASES[cleaned], True
     if cleaned in SHOP_CATALOG:
         return cleaned, True
-    # Full catalog key contained in OCR text (prefer longest match so e.g. 过花拉粕 stays distinct)
     containing = [k for k in SHOP_CATALOG if k in cleaned]
     if containing:
         containing.sort(key=len, reverse=True)
         best = containing[0]
         return (_SHOP_ALIASES.get(best, best), True)
-    # Truncated OCR substring match: only >=3 chars, never generic suffixes, and must match uniquely
     if len(cleaned) >= 3 and cleaned not in _GENERIC_SUFFIX_WORDS:
         hits = [k for k in SHOP_CATALOG if cleaned in k]
         if len(hits) == 1:
             return hits[0], True
-    # Description keyword fallback (cleans up garbled titles like 衮父->衰变, 偶数至上上～->偶数至上)
     dnorm = re.sub(r"\s+", "", (desc or "").replace("+", "十"))
     if dnorm:
         for pat, canon in _DESC_KEYWORD_NAMES:
@@ -302,45 +289,22 @@ def get_templates() -> Dict[str, Tuple[np.ndarray, float]]:
     return _TEMPLATES_CACHE
 
 
-def slot_click_point(slot: int, raised: bool = False, h: int = EXPECTED_H) -> Tuple[int, int]:
-    sx = SLOT_STARTS[slot]
-    cx = sx + SLOT_W // 2
-    cy = (1005 if raised else 1055) + _dy_bot(h)
-    return (cx, cy)
-
-
-def ui_point(name: str, h: int = EXPECTED_H) -> Tuple[int, int]:
-    x, y = UI_POINTS[name]
-    if name in ("play", "discard", "reset", "sort", "shop_next_round", "shop_refresh"):
-        return (x, y + _dy_bot(h))
-    if name.startswith("shop_buy_") or name in ("reward_minus", "reward_plus"):
-        return (x, y + _dy_mid(h))
-    return (x, y)
-
-
 def detect_screen(arr: np.ndarray) -> str:
-    """Fast pure-pixel screen classifier (< 1ms).
-
-    Returns one of: 'hand', 'shop', 'settlement', 'unknown'.
-    """
+    """Fast pure-pixel screen classifier (< 1ms) in canonical 1920x1080 client-area space."""
+    arr, _, _ = to_client_frame(arr)
     h, w, _ = arr.shape
-    if w != EXPECTED_W or not (SUPPORTED_H_RANGE[0] <= h <= SUPPORTED_H_RANGE[1]):
+    if w != CLIENT_W or not (SUPPORTED_CLIENT_H_RANGE[0] <= h <= SUPPORTED_CLIENT_H_RANGE[1]):
         return "unknown"
-    db = _dy_bot(h)
-    dm = _dy_mid(h)
+    db = dy_bot(h)
+    dm = dy_mid(h)
 
-    # 1. Hand screen: bright white cards across y=1040+db, x=520..1420.
-    #    Must be vertically continuous (a single bright row can come from bright illustration
-    #    art on stage-select screens at 16:9, where db=-120 lands on the character's dress)
-    #    and span at least 2 card slots.
-    y_card = 1040 + db
+    y_card = CARD_INTERIOR_Y + db
 
     def _white_row(y: int) -> int:
         r = arr[y, 520:1420, :]
         return int(((r[:, 0] > 210) & (r[:, 1] > 210) & (r[:, 2] > 210)).sum())
 
-    white_hand = _white_row(y_card)
-    if white_hand > 80 and _white_row(y_card - 12) > 80 and _white_row(y_card + 12) > 80:
+    if _white_row(y_card) > 80 and _white_row(y_card - 12) > 80 and _white_row(y_card + 12) > 80:
         slots_white = 0
         for sx in SLOT_STARTS:
             seg = arr[y_card, sx : sx + SLOT_W, :]
@@ -349,33 +313,28 @@ def detect_screen(arr: np.ndarray) -> str:
         if slots_white >= 2:
             return "hand"
 
-    # 2. Shop screen: bright ivory 「下一回合」 button AND bright white header text in 「桌边服务」
-    next_btn = arr[1095 + db : 1150 + db, 1040:1380, :].mean()
-    shop_hdr = arr[320 + dm : 370 + dm, 380:590, :]
+    next_btn = arr[938 + db : 993 + db, 1040:1380, :].mean()
+    shop_hdr = arr[223 + dm : 273 + dm, 380:590, :]
     shop_hdr_bright = int(((shop_hdr[:, :, 0] > 210) & (shop_hdr[:, :, 1] > 210) & (shop_hdr[:, :, 2] > 210)).sum())
     if next_btn > 165 and shop_hdr_bright > 300:
         return "shop"
 
-    # 3. Settlement / Reward "点击空白处继续" text around bottom center
-    cont_band = arr[1135 + db : 1180 + db, 850:1070, :]
+    cont_band = arr[978 + db : 1023 + db, 850:1070, :]
     cont_bright = int(((cont_band[:, :, 0] > 180) & (cont_band[:, :, 1] > 180) & (cont_band[:, :, 2] > 180)).sum())
-    if cont_bright > 150 and arr[700 + dm : 900 + dm, 480:1450, :].mean() < 75:
+    if cont_bright > 150 and arr[603 + dm : 803 + dm, 480:1450, :].mean() < 75:
         return "settlement"
 
     return "unknown"
 
 
 def _detect_card_rect(arr: np.ndarray, slot: int) -> Tuple[Optional[Tuple[int, int, int, int, bool]], str]:
-    """Detect card bounding box for slot 0..7. Returns (rect, status)."""
     h_img = arr.shape[0]
-    db = _dy_bot(h_img)
+    db = dy_bot(h_img)
     sx = SLOT_STARTS[slot]
-    # Check card interior at y=1040+db
-    row = arr[1040 + db, sx + 10 : sx + SLOT_W - 10, :]
+    row = arr[CARD_INTERIOR_Y + db, sx + 10 : sx + SLOT_W - 10, :]
     if ((row[:, 0] > 210) & (row[:, 1] > 210) & (row[:, 2] > 210)).sum() < 20:
         return None, "empty"
 
-    # Check exact card top+bottom pure-white bars (completely immune to suit icons and background skin highlights!)
     def _white_frac(y_a: int, y_b: int, x_a: int, x_b: int) -> float:
         sub = arr[y_a:y_b, x_a:x_b, :]
         return float(((sub[:, :, 0] > 215) & (sub[:, :, 1] > 215) & (sub[:, :, 2] > 215)).mean())
@@ -386,22 +345,17 @@ def _detect_card_rect(arr: np.ndarray, slot: int) -> Tuple[Optional[Tuple[int, i
     bot_u = _white_frac(uy1 - 10, uy1 - 3, sx + 12, sx + 70)
     top_r = _white_frac(ry0 + 3, ry0 + 11, sx + 40, sx + 96)
     bot_r = _white_frac(ry1 - 10, ry1 - 3, sx + 12, sx + 70)
-    # Also ensure card center band has bright white edges (avoids non-hand screens)
-    edge_u = _white_frac(1035 + db, 1050 + db, sx + 8, sx + 22)
+    edge_u = _white_frac(878 + db, 893 + db, sx + 8, sx + 22)
 
     if top_r >= 0.85 and bot_r >= 0.80:
-        y0, y1, raised = 900 + db, ry1, True
+        y0, y1, raised = RAISED_TOP_Y + db, ry1, True
     elif (top_u >= 0.85 and bot_u >= 0.80 and edge_u >= 0.50) or (
         top_r < 0.45 and top_u >= 0.88 and bot_u >= 0.76 and edge_u >= 0.55
     ):
         y0, y1, raised = uy0, uy1, False
     else:
         return None, f"animating(tr={top_r:.2f},br={bot_r:.2f},tu={top_u:.2f},bu={bot_u:.2f})"
-    if raised:
-        # Fixed scaled geometry measured on s68.png (dx0=-7, dx1=+7, top=900+db, bot=1089+db)
-        x0, x1 = sx - 7, sx + SLOT_W + 7
-    else:
-        x0, x1 = sx, sx + SLOT_W
+    x0, x1 = (sx - 7, sx + SLOT_W + 7) if raised else (sx, sx + SLOT_W)
     return (x0, y0, x1, y1, raised), "ok"
 
 
@@ -452,11 +406,7 @@ def _classify_rank(arr: np.ndarray, x0: int, y0: int, x1: int, y1: int, template
 
 
 def read_hand(arr: np.ndarray, templates: Optional[Dict[str, Tuple[np.ndarray, float]]] = None) -> Tuple[List[Card], List[str]]:
-    """Read all visible cards in hand slots 0..7.
-
-    Returns (cards, warnings). Any mid-animation slot, low rank confidence, or unknown suit
-    produces an explicit warning so the live loop waits or triggers a circuit breaker.
-    """
+    arr, _, _ = to_client_frame(arr)
     if templates is None:
         templates = get_templates()
     cards: List[Card] = []
@@ -489,34 +439,50 @@ def read_hand(arr: np.ndarray, templates: Optional[Dict[str, Tuple[np.ndarray, f
 
 
 def parse_shop_items(image: Image.Image, ocr, include_desc: bool = False) -> Tuple[List[ShopItem], List[str]]:
-    """Parse all 4 shop items using WinRT OCR daemon on fixed title/price/desc ROIs."""
-    dm = _dy_mid(image.height)
+    """Parse all 4 shop items in client-area space (fast PP-OCRv6 path + WinRT fallback)."""
+    _, image, _ = to_client_frame(np.asarray(image), image)
+    dm = dy_mid(image.height)
+    ppocr = _is_ppocr(ocr)
     items: List[ShopItem] = []
     warnings: List[str] = []
+
     for idx, (tbox0, bbox0, bcenter0) in enumerate(SHOP_SLOTS):
-        tbox = (tbox0[0], tbox0[1] + dm - 5, tbox0[2] + 20, tbox0[3] + dm + 5)
-        bbox = (bbox0[0], bbox0[1] + dm, bbox0[2], bbox0[3] + dm)
+        tbox = shift_box(tbox0, dm)
+        bbox = shift_box(bbox0, dm)
         bcenter = (bcenter0[0], bcenter0[1] + dm)
         dbox = (tbox0[0] + 5, tbox0[3] + dm - 2, bbox0[2] + 5, bbox0[1] + dm - 2)
 
         raw_name = ""
-        for up, inv, auto, pd in ((3, False, False, 16), (3, True, True, 16), (4, False, False, 16)):
-            t_lines = ocr.recognize_roi(image, tbox, upscale=up, invert_gray=inv, autocontrast=auto, lang="zh", pad=pd)
-            cand = "".join(ln.compact for ln in t_lines)
-            if cand:
-                raw_name = cand
-                _, is_k = match_shop_catalog(cand)
-                if is_k:
-                    break
+        if ppocr:
+            t_lines = ocr.recognize_roi(image, tbox, upscale=2, pad=4, det=True)
+            raw_name = "".join(ln.compact for ln in t_lines)
+            if not raw_name:
+                t_lines2 = ocr.recognize_roi(image, (tbox[0], tbox[1] - 4, tbox[2] + 20, tbox[3] + 4), upscale=2, pad=6, det=True)
+                raw_name = "".join(ln.compact for ln in t_lines2)
+        else:
+            tbox_w = (tbox[0], tbox[1] - 5, tbox[2] + 20, tbox[3] + 5)
+            for up, inv, auto, pd in ((3, False, False, 16), (3, True, True, 16), (4, False, False, 16)):
+                t_lines = ocr.recognize_roi(image, tbox_w, upscale=up, invert_gray=inv, autocontrast=auto, lang="zh", pad=pd)
+                cand = "".join(ln.compact for ln in t_lines)
+                if cand:
+                    raw_name = cand
+                    _, is_k = match_shop_catalog(cand)
+                    if is_k:
+                        break
+
         desc = ""
         if include_desc or not raw_name:
-            d_lines = ocr.recognize_roi(image, dbox, upscale=3, invert_gray=False, autocontrast=False, lang="zh", pad=12)
-            desc = " ".join(ln.compact for ln in d_lines)
-            if not desc:
-                d_lines2 = ocr.recognize_roi(image, dbox, upscale=3, invert_gray=True, autocontrast=True, lang="zh", pad=12)
-                desc = " ".join(ln.compact for ln in d_lines2)
-        if ("暂无道具" in raw_name) or (not raw_name and (not desc or "暂无道具" in desc)):
-            # Slot is empty / already purchased
+            if ppocr:
+                d_lines = ocr.recognize_roi(image, dbox, upscale=2, pad=6, det=True)
+                desc = " ".join(ln.compact for ln in d_lines)
+            else:
+                d_lines = ocr.recognize_roi(image, dbox, upscale=3, invert_gray=False, autocontrast=False, lang="zh", pad=12)
+                desc = " ".join(ln.compact for ln in d_lines)
+                if not desc:
+                    d_lines2 = ocr.recognize_roi(image, dbox, upscale=3, invert_gray=True, autocontrast=True, lang="zh", pad=12)
+                    desc = " ".join(ln.compact for ln in d_lines2)
+
+        if ("暂无道具" in raw_name) or (not raw_name and (not desc or "暂无道具" in desc or "斩无道" in desc)):
             continue
         matched_name, is_known = match_shop_catalog(raw_name, desc)
         if not raw_name and is_known:
@@ -524,29 +490,47 @@ def parse_shop_items(image: Image.Image, ocr, include_desc: bool = False) -> Tup
 
         price: Optional[int] = None
         last_btext = ""
-        for lang, up, inv, auto in (
-            ("zh", 4, True, True),
-            ("zh", 4, False, False),
-            ("en", 4, True, True),
-            ("en", 3, True, True),
-        ):
-            b_lines = ocr.recognize_roi(image, bbox, upscale=up, invert_gray=inv, autocontrast=auto, lang=lang, pad=12)
-            b_text = "".join(ln.compact for ln in b_lines)
-            if b_text:
-                last_btext = b_text
-            # Prefer digits immediately before '| 购买' so '|' is not merged into '101'
-            m = re.search(r"(\d{1,2})\s*[|｜丨/／lI]?\s*购买", b_text) or re.search(r"(\d{1,2})(?!\d)", b_text)
-            if m:
-                val = int(m.group(1))
-                if 1 <= val <= 30:
-                    price = val
+        if ppocr:
+            if not raw_name:
+                # Skip empty background slot before probing price
+                b_chk = ocr.recognize_roi(image, bbox, upscale=2, pad=4, det=True)
+                if not any("购买" in ln.compact for ln in b_chk):
+                    continue
+            p_box = (bbox[0] + 22, bbox[1] + 4, bbox[0] + 82, bbox[3] - 4)
+            p_lines = ocr.recognize_roi(image, p_box, upscale=2, pad=2, det=False)
+            p_txt = "".join(ln.compact for ln in p_lines)
+            last_btext = p_txt
+            m = re.search(r"(\d{1,2})", p_txt)
+            if m and 1 <= int(m.group(1)) <= 30:
+                price = int(m.group(1))
+            else:
+                b_lines = ocr.recognize_roi(image, bbox, upscale=2, pad=4, det=True)
+                b_txt = "".join(ln.compact for ln in b_lines)
+                last_btext = b_txt or last_btext
+                m2 = re.search(r"(\d{1,2})\s*[|｜丨/／lI]?\s*购买", b_txt) or re.search(r"(\d{1,2})(?!\d)", b_txt)
+                if m2 and 1 <= int(m2.group(1)) <= 30:
+                    price = int(m2.group(1))
+        else:
+            for lang, up, inv, auto in (
+                ("zh", 4, True, True),
+                ("zh", 4, False, False),
+                ("en", 4, True, True),
+                ("en", 3, True, True),
+            ):
+                b_lines = ocr.recognize_roi(image, bbox, upscale=up, invert_gray=inv, autocontrast=auto, lang=lang, pad=12)
+                b_text = "".join(ln.compact for ln in b_lines)
+                if b_text:
+                    last_btext = b_text
+                m = re.search(r"(\d{1,2})\s*[|｜丨/／lI]?\s*购买", b_text) or re.search(r"(\d{1,2})(?!\d)", b_text)
+                if m and 1 <= int(m.group(1)) <= 30:
+                    price = int(m.group(1))
                     break
+
         if price is None and not raw_name:
-            # Empty / already-purchased slot (e.g. background icon OCRs as noise in desc box)
             continue
         if price is None:
             warnings.append(f"shop{idx}:no_price({last_btext})")
-        item = ShopItem(
+        items.append(ShopItem(
             index=idx,
             name=matched_name,
             raw_text=desc if include_desc and desc else raw_name,
@@ -554,50 +538,34 @@ def parse_shop_items(image: Image.Image, ocr, include_desc: bool = False) -> Tup
             buy_center=bcenter,
             ocr_box=tbox,
             is_known=is_known,
-        )
-        items.append(item)
+        ))
     return items, warnings
 
 
 def classify_screen_rich(arr: np.ndarray, image: Image.Image, ocr, skip_pixel: bool = False) -> Tuple[str, List[object]]:
-    """Extended screen classifier used by unattended campaign loop.
-
-    Fast pixel path handles hand / shop / settlement (<1ms). When pixel path returns
-    'unknown' (or skip_pixel=True, to double-check a pixel 'settlement' guess against the
-    defeat-reward screen), falls back to targeted upscaled ROI OCR passes plus a full-frame
-    OCR pass to identify:
-      - 'reward' (获得道具 + 退出/重新挑战)
-      - 'char_select' (红藤秘弈 + 挑战 + 已通关 X/8)
-      - 'stage_select' (关卡选择 + 开始竞秘)
-      - 'loading' (loading %)
-      - 'defeat' (失败)
-      - 'settlement' (点击空白处继续 / 竞秘成功)
-      - 'unknown'
-    """
+    """Extended screen classifier in canonical 1920x1080 client-area space."""
+    arr, image, _ = to_client_frame(arr, image)
     if not skip_pixel:
         scr = detect_screen(arr)
         if scr != "unknown":
             return scr, []
 
     h = image.height
-    db = _dy_bot(h)
+    db = dy_bot(h)
+    ppocr = _is_ppocr(ocr)
 
-    # --- Targeted upscaled ROI passes ---
-    # Full-frame OCR on 16:9 windows (1920x1117) is too small/blurry for CJK UI labels
-    # (e.g. it misreads 开始竞秘 / 关卡选择), so the primary action button and the top-left
-    # title are read from tight upscaled crops first.
     def _roi(box: Tuple[int, int, int, int], variants) -> List[object]:
+        if ppocr:
+            return list(ocr.recognize_roi(image, box, upscale=2, pad=6, det=True))
         for inv, auto in variants:
             lines = ocr.recognize_roi(image, box, upscale=3, invert_gray=inv, autocontrast=auto, lang="zh")
             if lines:
                 return list(lines)
         return []
 
-    # Top-left title (top-anchored, identical across heights)
-    title_lines = _roi((60, 68, 470, 146), ((True, True), (False, True)))
+    title_lines = _roi(HUD_ROIS["classify_title"], ((True, True), (False, True)))
     title_txt = "".join(ln.compact for ln in title_lines)
-    # Bottom-right primary action button (bottom-anchored: 开始竞秘 / 继续游戏 / 挑战)
-    btn_lines = _roi((1400, 1105 + db, 1905, 1185 + db), ((False, False), (True, True)))
+    btn_lines = _roi(shift_box(HUD_ROIS["classify_primary_btn"], db), ((False, False), (True, True)))
     btn_txt = "".join(ln.compact for ln in btn_lines)
     roi_lines: List[object] = list(title_lines) + list(btn_lines)
 
@@ -605,29 +573,20 @@ def classify_screen_rich(arr: np.ndarray, image: Image.Image, ocr, skip_pixel: b
         return "stage_select", roi_lines
     if "挑战" in btn_txt:
         return "char_select", roi_lines
-    # Reward / defeat modal bottom buttons (退出 / 重新挑战, bottom-anchored)
-    rew_lines = _roi((600, 1105 + db, 1320, 1185 + db), ((False, False), (True, True)))
+
+    rew_lines = _roi(shift_box(HUD_ROIS["classify_reward_btns"], db), ((False, False), (True, True)))
     rew_txt = "".join(ln.compact for ln in rew_lines)
     if "退出" in rew_txt or "重新挑战" in rew_txt:
-        # Distinguish defeat from reward via the big top banner (竞秘失败 vs 竞功). The banner is
-        # top-anchored (same y at 1237 and 1117); full-frame OCR can misread 失 as 尖, so read the
-        # banner ROI upscaled as well.
-        banner_lines = _roi((700, 180, 1250, 270), ((False, True), (True, True)))
+        banner_lines = _roi(HUD_ROIS["classify_defeat_banner"], ((False, True), (True, True)))
         banner_txt = "".join(ln.compact for ln in banner_lines)
-        import tempfile
-        tmp_full = os.path.join(tempfile.gettempdir(), "redvine_ocr_full.png")
-        image.save(tmp_full)
-        lines = ocr.recognize_path(tmp_full, lang="zh")
+        lines = _ocr_full_image(ocr, image, lang="zh")
         joined = "".join(ln.compact for ln in lines)
         merged: List[object] = list(rew_lines) + list(banner_lines) + list(lines) + roi_lines
         if "失败" in banner_txt or "尖败" in banner_txt or "失败" in joined or "尖败" in joined:
             return "defeat", merged
         return "reward", merged
 
-    import tempfile
-    tmp_full = os.path.join(tempfile.gettempdir(), "redvine_ocr_full.png")
-    image.save(tmp_full)
-    lines = ocr.recognize_path(tmp_full, lang="zh")
+    lines = _ocr_full_image(ocr, image, lang="zh")
     joined = "".join(ln.compact for ln in lines)
     if "获得道具" in joined or ("退出" in joined and "重新挑战" in joined):
         if "失败" in joined or "尖败" in joined:
@@ -662,79 +621,12 @@ def find_text_center(
         return None
     if prefer_bottom:
         matches.sort(key=lambda ln: getattr(ln, "y0", 0), reverse=True)
-    # Exact match beats longer substring match
     matches.sort(key=lambda ln: (0 if getattr(ln, "compact", "") == target else 1, len(getattr(ln, "compact", ""))))
     return matches[0].center
 
 
-def parse_preview_bar(image: Image.Image, ocr) -> Optional[Tuple[int, int]]:
-    """Read (base_rumor, base_cred) from the top preview bar after cards are raised."""
-    def _read_bar_num(box: Tuple[int, int, int, int]) -> Optional[int]:
-        for lang, inv in (("en", False), ("zh", False), ("en", True)):
-            lines = ocr.recognize_roi(image, box, upscale=3, invert_gray=inv, autocontrast=inv, lang=lang, pad=16)
-            txt = "".join(ln.compact for ln in lines)
-            m = re.search(r"(\d+)", txt)
-            if m:
-                return int(m.group(1))
-        # Single isolated serif digit fallback (WinRT OCR often drops lone "1".."9"!)
-        arr = np.asarray(image.crop(box))
-        lum = arr.mean(axis=2)
-        sat = arr.max(axis=2) - arr.min(axis=2)
-        mask = (lum > 180) & (sat < 55)
-        ys, xs = np.where(mask)
-        if len(xs) >= 30:
-            sub = mask[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1].astype(np.float32)
-            asp = sub.shape[1] / max(1, sub.shape[0])
-            if 0.3 <= asp <= 1.0:
-                norm = np.asarray(
-                    Image.fromarray((sub * 255.0).astype(np.uint8)).resize((24, 28), Image.BILINEAR),
-                    dtype=np.float32,
-                ) / 255.0
-                tpls = get_templates()
-                best_d, best_rk = 999.0, None
-                for rk in ("2", "3", "4", "5", "6", "7", "8", "9"):
-                    if rk not in tpls:
-                        continue
-                    tpl, t_asp = tpls[rk]
-                    d = float(np.abs(norm - tpl).mean()) + 0.15 * abs(asp - t_asp)
-                    if d < best_d:
-                        best_d, best_rk = d, rk
-                if best_rk is not None and best_d < 0.25:
-                    return int(best_rk)
-        return None
-
-    rumor = _read_bar_num((755, 162, 920, 205))
-    cred = _read_bar_num((1020, 164, 1140, 202))
-    if rumor is not None and cred is not None:
-        return (rumor, cred)
-    return None
-
-
-def parse_stamina(image: Image.Image, ocr, screen: str) -> Optional[Tuple[int, int]]:
-    """Read (current_stamina, max_stamina) from top-right stamina counter."""
-    # Single wide top-right band covers char_select, stage_select (shifted left of back arrow), and reward screens
-    box = (1480, 65, 1890, 128)
-    for lang, inv in (("en", False), ("en", True), ("zh", False)):
-        lines = ocr.recognize_roi(image, box, upscale=3, invert_gray=inv, autocontrast=inv, lang=lang, pad=12)
-        txt = "".join(ln.compact for ln in lines)
-        m = re.search(r"(\d+)\s*/\s*(\d+)", txt)
-        if m:
-            cur, mx = int(m.group(1)), int(m.group(2))
-            if 0 <= cur <= 500 and mx in (240, 300, 360):
-                return (cur, mx)
-    return None
-
-
-def parse_cleared_progress(lines: List[object]) -> Optional[Tuple[int, int]]:
-    for ln in lines:
-        m = re.search(r"已通关(\d+)/(\d+)", getattr(ln, "compact", ""))
-        if m:
-            return (int(m.group(1)), int(m.group(2)))
-    return None
-
-
 def _read_single_digit(image: Image.Image, box: Tuple[int, int, int, int]) -> Optional[int]:
-    """Template-match a lone bright digit (WinRT OCR drops isolated single digits like '5'/'9'/'7')."""
+    """Template-match fallback for a lone bright digit (used primarily on WinRT OCR)."""
     arr = np.asarray(image.crop(box))
     lum = arr.mean(axis=2)
     sat = arr.max(axis=2) - arr.min(axis=2)
@@ -745,7 +637,6 @@ def _read_single_digit(image: Image.Image, box: Tuple[int, int, int, int]) -> Op
     sub = mask[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1].astype(np.float32)
     sh, sw = sub.shape
     asp = sw / max(1, sh)
-    # Very narrow vertical stroke in the single-digit clue box is '1'
     if sh >= 10 and 0.14 <= asp <= 0.34 and sub.mean() >= 0.32:
         return 1
     if not (0.3 <= asp <= 1.05):
@@ -767,10 +658,8 @@ def _read_single_digit(image: Image.Image, box: Tuple[int, int, int, int]) -> Op
     scores.sort()
     best_d, best_rk = scores[0]
     margin = scores[1][0] - best_d if len(scores) > 1 else 1.0
-    # HUD serif digits (e.g. '5' d=0.267, m=0.017) sit slightly further from card rank templates than '9' (0.185)
     if best_d < 0.30 and margin >= 0.015:
         return int(best_rk)
-    # Check ring-shaped '0' (hollow center, relatively high border ink) when templates don't match strongly
     if 0.55 <= asp <= 0.90 and sh >= 10 and sw >= 6:
         cy0, cy1 = sh // 3, (2 * sh) // 3
         cx0, cx1 = sw // 3, (2 * sw) // 3
@@ -780,40 +669,119 @@ def _read_single_digit(image: Image.Image, box: Tuple[int, int, int, int]) -> Op
     return None
 
 
-def parse_hud_numbers(image: Image.Image, screen: str, ocr) -> Dict[str, Optional[int]]:
-    """Read key numeric HUD values using dual-language WinRT OCR (en for digits, zh for labels)."""
-    db = _dy_bot(image.height)
-    dm = _dy_mid(image.height)
-    out: Dict[str, Optional[int]] = {}
+def parse_preview_bar(image: Image.Image, ocr) -> Optional[Tuple[int, int]]:
+    """Read (base_rumor, base_cred) from the top preview bar after cards are raised."""
+    _, image, _ = to_client_frame(np.asarray(image), image)
+    ppocr = _is_ppocr(ocr)
 
-    def _read_int(box: Tuple[int, int, int, int]) -> Optional[int]:
-        # Try en-US first (avoids zh-Hans-CN misreading '15' as '巧'!), with white padding for single digits.
-        # Collect all variants and take a majority vote: a single noisy variant can prepend/garble digits
-        # (observed: our_score '480' read as '1480' -> phantom lethal), so never trust one variant alone.
-        vals: List[Tuple[str, bool, int]] = []
-        for lang, inv in (("en", True), ("en", False), ("zh", True), ("zh", False)):
-            lines = ocr.recognize_roi(image, box, upscale=4, invert_gray=inv, autocontrast=inv, lang=lang, pad=16)
+    def _read_bar_num(box: Tuple[int, int, int, int]) -> Optional[int]:
+        if ppocr:
+            lines = ocr.recognize_roi(image, box, upscale=2, pad=4, det=True)
             txt = "".join(ln.compact for ln in lines)
             m = re.search(r"(\d+)", txt)
             if m:
-                vals.append((lang, inv, int(m.group(1))))
+                return int(m.group(1))
+            lines2 = ocr.recognize_roi(image, box, upscale=2, pad=2, det=False)
+            m2 = re.search(r"(\d+)", "".join(ln.compact for ln in lines2))
+            if m2:
+                return int(m2.group(1))
+            return _read_single_digit(image, box)
+        for lang, inv in (("en", False), ("zh", False), ("en", True)):
+            lines = ocr.recognize_roi(image, box, upscale=3, invert_gray=inv, autocontrast=inv, lang=lang, pad=16)
+            m = re.search(r"(\d+)", "".join(ln.compact for ln in lines))
+            if m:
+                return int(m.group(1))
+        return _read_single_digit(image, box)
+
+    rumor = _read_bar_num(HUD_ROIS["preview_rumor"])
+    cred = _read_bar_num(HUD_ROIS["preview_cred"])
+    if rumor is not None and cred is not None:
+        return (rumor, cred)
+    return None
+
+
+def parse_stamina(image: Image.Image, ocr, screen: str) -> Optional[Tuple[int, int]]:
+    """Read (current_stamina, max_stamina) from top-right stamina counter."""
+    _, image, _ = to_client_frame(np.asarray(image), image)
+    box = HUD_ROIS["stamina_bar"]
+    if _is_ppocr(ocr):
+        lines = ocr.recognize_roi(image, box, upscale=2, pad=6, det=True)
+        m = re.search(r"(\d+)\s*/\s*(\d+)", "".join(ln.compact for ln in lines))
+        if m:
+            cur, mx = int(m.group(1)), int(m.group(2))
+            if 0 <= cur <= 500 and mx in (240, 300, 360):
+                return (cur, mx)
+    for lang, inv in (("en", False), ("en", True), ("zh", False)):
+        lines = ocr.recognize_roi(image, box, upscale=3, invert_gray=inv, autocontrast=inv, lang=lang, pad=12)
+        m = re.search(r"(\d+)\s*/\s*(\d+)", "".join(ln.compact for ln in lines))
+        if m:
+            cur, mx = int(m.group(1)), int(m.group(2))
+            if 0 <= cur <= 500 and mx in (240, 300, 360):
+                return (cur, mx)
+    return None
+
+
+def parse_cleared_progress(lines: List[object]) -> Optional[Tuple[int, int]]:
+    for ln in lines:
+        m = re.search(r"已通关(\d+)/(\d+)", getattr(ln, "compact", ""))
+        if m:
+            return (int(m.group(1)), int(m.group(2)))
+    return None
+
+
+def parse_hud_numbers(image: Image.Image, screen: str, ocr) -> Dict[str, Optional[int]]:
+    """Read key numeric HUD values in client-area space (fast PP-OCRv6 path + WinRT fallback)."""
+    _, image, _ = to_client_frame(np.asarray(image), image)
+    db = dy_bot(image.height)
+    dm = dy_mid(image.height)
+    ppocr = _is_ppocr(ocr)
+    out: Dict[str, Optional[int]] = {}
+
+    def _extract_int(txt: str) -> Optional[int]:
+        mc = re.search(r"[:：]\s*(\d+)", txt)
+        if mc:
+            return int(mc.group(1))
+        m = re.search(r"(\d+)", txt)
+        return int(m.group(1)) if m else None
+
+    def _read_int(box: Tuple[int, int, int, int]) -> Optional[int]:
+        if ppocr:
+            lines = ocr.recognize_roi(image, box, upscale=2, pad=6, det=True)
+            txt = "".join(ln.compact for ln in lines)
+            v = _extract_int(txt)
+            if v is not None:
+                return v
+            lines2 = ocr.recognize_roi(image, box, upscale=2, pad=2, det=False)
+            return _extract_int("".join(ln.compact for ln in lines2))
+        vals: List[Tuple[str, bool, int]] = []
+        for lang, inv in (("en", True), ("en", False), ("zh", True), ("zh", False)):
+            lines = ocr.recognize_roi(image, box, upscale=4, invert_gray=inv, autocontrast=inv, lang=lang, pad=16)
+            v = _extract_int("".join(ln.compact for ln in lines))
+            if v is not None:
+                vals.append((lang, inv, v))
         if not vals:
             return None
         counts = Counter(v[2] for v in vals)
         best, cnt = counts.most_common(1)[0]
         if cnt >= 2 or len(vals) == 1:
             return best
-        # No consensus: prefer the zh/no-invert read (label-aware, e.g. "我方：480")
         for lang, inv, v in vals:
             if lang == "zh" and not inv:
                 return v
         return best
 
     def _read_insiders(box: Tuple[int, int, int, int]) -> Tuple[Optional[int], Optional[int]]:
+        if ppocr:
+            lines = ocr.recognize_roi(image, box, upscale=2, pad=4, det=True)
+            m = re.search(r"(\d+)\s*/\s*(\d+)", "".join(ln.compact for ln in lines))
+            if m:
+                cur_i, max_i = int(m.group(1)), int(m.group(2))
+                if 0 <= cur_i <= 10 and 4 <= max_i <= 10:
+                    return cur_i, max_i
+            return None, None
         for up, inv, auto in ((3, True, True), (2, False, False), (3, False, True)):
             lines = ocr.recognize_roi(image, box, upscale=up, invert_gray=inv, autocontrast=auto, lang="zh", pad=8)
-            txt = "".join(ln.compact for ln in lines)
-            m = re.search(r"(\d+)\s*/\s*(\d+)", txt)
+            m = re.search(r"(\d+)\s*/\s*(\d+)", "".join(ln.compact for ln in lines))
             if m:
                 cur_i, max_i = int(m.group(1)), int(m.group(2))
                 if 0 <= cur_i <= 10 and 4 <= max_i <= 10:
@@ -826,56 +794,45 @@ def parse_hud_numbers(image: Image.Image, screen: str, ocr) -> Dict[str, Optiona
             return val
         return _read_single_digit(image, box)
 
+    def _read_btn_count(box: Tuple[int, int, int, int]) -> Optional[int]:
+        if ppocr:
+            lines = ocr.recognize_roi(image, box, upscale=2, pad=6, det=True)
+            txt = "".join(ln.compact for ln in lines)
+            pm = re.search(r"[（(](\d+)[）)]", txt) or re.search(r"(\d+)\s*[）)]?$", txt)
+            if pm:
+                return int(pm.group(1))
+            return None
+        for inv, auto in ((True, True), (True, False), (False, True), (False, False)):
+            lines = ocr.recognize_roi(image, box, upscale=3, invert_gray=inv, autocontrast=auto, lang="zh", pad=8)
+            txt = "".join(ln.compact for ln in lines)
+            pm = re.search(r"[（(](\d+)[）)]", txt) or re.search(r"(\d+)\s*[）)]?$", txt)
+            if pm:
+                return int(pm.group(1))
+        return None
+
     if screen == "hand":
         for key in ("our_score", "opp_score"):
             out[key] = _read_int(HUD_ROIS[key])
-        # A real round target is always >= 100 (OCR reading 0 on 5-digit boss targets caused single-card 散证 throws)
         if out.get("opp_score") is not None and int(out["opp_score"]) < 100:
             out["opp_score"] = None
         out["clues_num"] = _read_clues(HUD_ROIS["clues_num_hand"])
+        out["play_btn"] = _read_btn_count(shift_box(HUD_ROIS["play_btn"], db))
+        out["discard_btn"] = _read_btn_count(shift_box(HUD_ROIS["disc_btn"], db))
 
-        # Play button reads "出牌(4)" — use zh-Hans-CN and match digits inside parens (avoids en-US reading "出" as "11"!)
-        # invert+autocontrast occasionally returns nothing on 16:9 frames, so try several preprocessing variants.
-        pbox = HUD_ROIS["play_btn"]
-        pbox = (pbox[0], pbox[1] + db, pbox[2], pbox[3] + db)
-        out["play_btn"] = None
-        for inv, auto in ((True, True), (True, False), (False, True), (False, False)):
-            pl_lines = ocr.recognize_roi(image, pbox, upscale=3, invert_gray=inv, autocontrast=auto, lang="zh", pad=8)
-            pl_txt = "".join(ln.compact for ln in pl_lines)
-            pm = re.search(r"[（(](\d+)[）)]", pl_txt) or re.search(r"(\d+)\s*[）)]?$", pl_txt)
-            if pm:
-                out["play_btn"] = int(pm.group(1))
-                break
-
-        # Discard button reads "弃牌(3)" (dark button: invert is required)
-        dbox = HUD_ROIS["disc_btn"]
-        dbox = (dbox[0], dbox[1] + db, dbox[2], dbox[3] + db)
-        out["discard_btn"] = None
-        for inv, auto in ((True, True), (True, False), (False, True), (False, False)):
-            dl_lines = ocr.recognize_roi(image, dbox, upscale=3, invert_gray=inv, autocontrast=auto, lang="zh", pad=8)
-            dl_txt = "".join(ln.compact for ln in dl_lines)
-            dm_ = re.search(r"[（(](\d+)[）)]", dl_txt) or re.search(r"(\d+)\s*[）)]?$", dl_txt)
-            if dm_:
-                out["discard_btn"] = int(dm_.group(1))
-                break
-
-        # Round x/y
-        lines = ocr.recognize_roi(image, HUD_ROIS["round_hdr"], upscale=3, invert_gray=True, autocontrast=True, lang="zh")
-        txt = "".join(ln.compact for ln in lines)
-        m = re.search(r"(\d+)/(\d+)", txt)
+        if ppocr:
+            r_lines = ocr.recognize_roi(image, HUD_ROIS["round_hdr"], upscale=2, pad=6, det=True)
+        else:
+            r_lines = ocr.recognize_roi(image, HUD_ROIS["round_hdr"], upscale=3, invert_gray=True, autocontrast=True, lang="zh")
+        m = re.search(r"(\d+)\s*/\s*(\d+)", "".join(ln.compact for ln in r_lines))
         out["round"] = int(m.group(1)) if m else None
         out["round_total"] = int(m.group(2)) if m else None
 
-        # Insiders (cur / max)
         ins_c, ins_m = _read_insiders(HUD_ROIS["insiders_hand"])
         out["insiders"] = ins_c
         out["insiders_max"] = ins_m
     elif screen == "shop":
         out["clues_num"] = _read_clues(HUD_ROIS["clues_num_shop"])
-
-        sbox = HUD_ROIS["insiders_shop"]
-        sbox = (sbox[0], sbox[1] + dm, sbox[2], sbox[3] + dm)
-        ins_c, ins_m = _read_insiders(sbox)
+        ins_c, ins_m = _read_insiders(shift_box(HUD_ROIS["insiders_shop"], dm))
         out["insiders"] = ins_c
         out["insiders_max"] = ins_m
     return out

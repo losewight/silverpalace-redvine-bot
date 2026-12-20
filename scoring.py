@@ -7,14 +7,21 @@ from models import Card, HandEval, ModifierState
 
 _ODD_RANKS = frozenset({"A", "9", "7", "5", "3"})
 _EVEN_RANKS = frozenset({"10", "8", "6", "4", "2"})
+_FACE_RANKS = frozenset({"J", "Q", "K"})
 
 # Item name -> declarative ModifierRule id (keeps scoring conservative and extensible).
 ITEM_TO_RULE: Dict[str, str] = {
+    "亲与爱": "qin_yu_ai",            # 同族 ×2 可信度
     "顺与从": "shun_yu_cong",         # 连环 ×3 可信度
     "众者之冠": "zhong_zhe_crown",    # 三条 +12 可信度
     "镜中之冠": "jing_zhong_crown",   # 双发 +10 可信度
     "同乐之冠": "tong_le_crown",      # 同族 +10 可信度
     "流淌之冠": "liu_tang_crown",     # 连环 +12 可信度
+    "三位之冠": "san_wei_crown",      # 三条/三二互证 +80 传闻
+    "储君之冠": "chu_jun_crown",      # 每张未强化传闻 +3 传闻 +2 可信度
+    "首秀": "shou_xiu",               # 每张人物传闻 +6 可信度
+    "安可": "an_ke",                  # 人物传闻额外触发 1 次（保守 +10 传闻/张）
+    "高等教育": "gao_deng_jiao_yu",   # 打出牌型每 1 级 +15 传闻
     "奇巧之冠": "qi_qiao_crown",      # 每张奇数计分牌 +31 传闻
     "偶合之冠": "ou_he_crown",        # 每张偶数计分牌 +4 可信度
     "霜雪之冠": "shuang_xue_crown",   # 每张雪花计分牌 +3 可信度
@@ -26,6 +33,34 @@ ITEM_TO_RULE: Dict[str, str] = {
 
 # Each rule receives (hand_name, scoring_cards, mods, count) and returns (rumor_add, cred_add, cred_mult).
 RuleFn = Callable[[str, List[Card], ModifierState, int], Tuple[int, float, float]]
+
+
+def _rule_qin_yu_ai(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    return (0, 0.0, 2.0 ** cnt) if hn in ("同族", "同花顺") else (0, 0.0, 1.0)
+
+
+def _rule_san_wei(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    return (80 * cnt, 0.0, 1.0) if hn in ("三条", "三二互证") else (0, 0.0, 1.0)
+
+
+def _rule_chu_jun(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    n = len(sc)
+    return (3 * n * cnt, 2.0 * n * cnt, 1.0)
+
+
+def _rule_shou_xiu(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    return (0, 6.0 * sum(1 for c in sc if c.rank in _FACE_RANKS) * cnt, 1.0)
+
+
+def _rule_an_ke(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    # Conservative retrigger estimate: J/Q/K each score 10 base points again (ignores card editions).
+    return (10 * sum(1 for c in sc if c.rank in _FACE_RANKS) * cnt, 0.0, 1.0)
+
+
+def _rule_gao_deng(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    st = mods.hand_levels.get(hn)
+    lv = st.level if st is not None else 1
+    return (15 * lv * cnt, 0.0, 1.0)
 
 
 def _rule_shun_yu_cong(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
@@ -78,11 +113,17 @@ def _rule_gong_xin(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tu
 
 
 MODIFIER_RULES: Dict[str, RuleFn] = {
+    "qin_yu_ai": _rule_qin_yu_ai,
     "shun_yu_cong": _rule_shun_yu_cong,
     "zhong_zhe_crown": _rule_zhong_zhe,
     "jing_zhong_crown": _rule_jing_zhong,
     "tong_le_crown": _rule_tong_le,
     "liu_tang_crown": _rule_liu_tang,
+    "san_wei_crown": _rule_san_wei,
+    "chu_jun_crown": _rule_chu_jun,
+    "shou_xiu": _rule_shou_xiu,
+    "an_ke": _rule_an_ke,
+    "gao_deng_jiao_yu": _rule_gao_deng,
     "qi_qiao_crown": _rule_qi_qiao,
     "ou_he_crown": _rule_ou_he,
     "shuang_xue_crown": _rule_shuang_xue,
