@@ -13,6 +13,9 @@ _FACE_RANKS = frozenset({"J", "Q", "K"})
 ITEM_TO_RULE: Dict[str, str] = {
     "亲与爱": "qin_yu_ai",            # 同族 ×2 可信度
     "顺与从": "shun_yu_cong",         # 连环 ×3 可信度
+    "加冕": "jia_mian",               # K 与 Q ×2 可信度
+    "奇数至上": "ji_shu_zhi_shang",   # 奇数牌额外触发 1 次（保守按基础点数再计）
+    "偶数至上": "ou_shu_zhi_shang",   # 偶数牌额外触发 1 次（保守按基础点数再计）
     "众者之冠": "zhong_zhe_crown",    # 三条 +12 可信度
     "镜中之冠": "jing_zhong_crown",   # 双发 +10 可信度
     "同乐之冠": "tong_le_crown",      # 同族 +10 可信度
@@ -26,6 +29,8 @@ ITEM_TO_RULE: Dict[str, str] = {
     "偶合之冠": "ou_he_crown",        # 每张偶数计分牌 +4 可信度
     "霜雪之冠": "shuang_xue_crown",   # 每张雪花计分牌 +3 可信度
     "长风之冠": "chang_feng_crown",   # 每张羽毛计分牌 +3 可信度
+    "血蔷之冠": "xue_qiang_crown",    # 每张蔷薇计分牌 +3 可信度
+    "金月之冠": "jin_yue_crown",      # 每张月牙计分牌 +3 可信度
     "饱和集": "bao_he_ji",            # 5张均参与计分 +4 可信度
     "二进之冠": "er_jin_crown",       # 仅2张参与计分 +15 可信度
     "公信之冠": "gong_xin_crown",     # 牌型等级总和 ×2 加至可信度
@@ -61,6 +66,27 @@ def _rule_gao_deng(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tu
     st = mods.hand_levels.get(hn)
     lv = st.level if st is not None else 1
     return (15 * lv * cnt, 0.0, 1.0)
+
+
+def _rule_jia_mian(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    kq = sum(1 for c in sc if c.rank in ("K", "Q"))
+    return (0, 0.0, 2.0 ** (kq * cnt)) if kq > 0 else (0, 0.0, 1.0)
+
+
+def _rule_ji_shu_zhi_shang(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    return (sum(c.points for c in sc if c.rank in _ODD_RANKS) * cnt, 0.0, 1.0)
+
+
+def _rule_ou_shu_zhi_shang(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    return (sum(c.points for c in sc if c.rank in _EVEN_RANKS) * cnt, 0.0, 1.0)
+
+
+def _rule_xue_qiang(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    return (0, 3.0 * sum(1 for c in sc if c.suit == "R") * cnt, 1.0)
+
+
+def _rule_jin_yue(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    return (0, 3.0 * sum(1 for c in sc if c.suit == "M") * cnt, 1.0)
 
 
 def _rule_shun_yu_cong(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
@@ -115,6 +141,11 @@ def _rule_gong_xin(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tu
 MODIFIER_RULES: Dict[str, RuleFn] = {
     "qin_yu_ai": _rule_qin_yu_ai,
     "shun_yu_cong": _rule_shun_yu_cong,
+    "jia_mian": _rule_jia_mian,
+    "ji_shu_zhi_shang": _rule_ji_shu_zhi_shang,
+    "ou_shu_zhi_shang": _rule_ou_shu_zhi_shang,
+    "xue_qiang_crown": _rule_xue_qiang,
+    "jin_yue_crown": _rule_jin_yue,
     "zhong_zhe_crown": _rule_zhong_zhe,
     "jing_zhong_crown": _rule_jing_zhong,
     "tong_le_crown": _rule_tong_le,

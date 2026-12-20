@@ -56,6 +56,7 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "亲与爱":   {"kind": "insider", "priority": 97,  "auto": True},  # 同族 x2 可信度
     "顺与从":   {"kind": "insider", "priority": 96,  "auto": True},  # 连环 x3 可信度
     "同谋":     {"kind": "insider", "priority": 95,  "auto": True},
+    "加冕":     {"kind": "insider", "priority": 92,  "auto": True},  # 计分时 K 与 Q x2 可信度
     "互斥集":   {"kind": "insider", "priority": 88,  "auto": True},
     "默契之冠": {"kind": "insider", "priority": 85,  "auto": True},  # 双发 +60 传闻
     "镜中之冠": {"kind": "insider", "priority": 85,  "auto": True},  # 双发 +10 可信度
@@ -67,6 +68,8 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "首秀":     {"kind": "insider", "priority": 80,  "auto": True},  # 计分时人物传闻 +6 可信度
     "挑剔":     {"kind": "insider", "priority": 78,  "auto": True},  # 弃牌次数 +1
     "储君之冠": {"kind": "insider", "priority": 76,  "auto": True},  # 每张未强化传闻 +3 传闻 +2 可信度
+    "奇数至上": {"kind": "insider", "priority": 76,  "auto": True},  # 奇数传闻(A,9,7,5,3)额外触发1次
+    "偶数至上": {"kind": "insider", "priority": 74,  "auto": True},  # 偶数传闻(10,8,6,4,2)额外触发1次
     "溢流":     {"kind": "economy", "priority": 0,   "auto": False},  # 实测 15:20:50 扣 4 后未即时翻倍，暂停自动购买待核实
     "琥珀拉格": {"kind": "lager",   "priority": 75,  "auto": True, "upgrade": ("成对", 15, 2)},
     "双料拉格": {"kind": "lager",   "priority": 74,  "auto": True, "upgrade": ("双发", 20, 2)},
@@ -88,6 +91,8 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "承继之冠": {"kind": "insider", "priority": 60,  "auto": True},
     "霜雪之冠": {"kind": "insider", "priority": 58,  "auto": True},  # 雪花花色 +3 可信度
     "长风之冠": {"kind": "insider", "priority": 58,  "auto": True},  # 羽毛花色 +3 可信度
+    "血蔷之冠": {"kind": "insider", "priority": 58,  "auto": True},  # 蔷薇花色 +3 可信度
+    "金月之冠": {"kind": "insider", "priority": 58,  "auto": True},  # 月牙花色 +3 可信度
     "奇巧之冠": {"kind": "insider", "priority": 55,  "auto": True},  # 奇数传闻 +31 传闻
     "偶合之冠": {"kind": "insider", "priority": 55,  "auto": True},  # 偶数传闻 +4 可信度
     "饱和集":   {"kind": "insider", "priority": 55,  "auto": True},  # 5张均计分 +4 可信度
@@ -122,6 +127,7 @@ _SHOP_ALIASES: Dict[str, str] = {
     "众之冠": "众者之冠",
     "尾之冠": "衔尾之冠",
     "李生之冠": "孪生之冠",
+    "，奇数至上": "奇数至上",
     "强盜": "强盗",
     "「强盗": "强盗",
     "首秀：宀，乛": "首秀",
@@ -184,6 +190,9 @@ _DESC_KEYWORD_NAMES: Tuple[Tuple[str, str], ...] = (
     ("弃牌次数+1", "挑剔"),
     ("弃牌次数十1", "挑剔"),
     ("每有1级", "高等教育"),
+    ("蔷薇花色传闻", "血蔷之冠"),
+    ("月牙花色传闻", "金月之冠"),
+    ("K与Q", "加冕"),
     ("秘密线索数量加倍", "溢流"),
 )
 

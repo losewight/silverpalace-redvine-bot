@@ -54,6 +54,12 @@ def pick_auto_shop_item(items: List[Any], state: RunState) -> Optional[Any]:
             prio += 18
         if has_flush_build and it.name in ("同心拉格", "同乐之冠", "血亲之冠", "亲与爱"):
             prio += 18
+        if (rules.get("qi_qiao_crown") or rules.get("ji_shu_zhi_shang")) and it.name in ("奇巧之冠", "奇数至上"):
+            prio += 12
+        if (rules.get("ou_he_crown") or rules.get("ou_shu_zhi_shang")) and it.name in ("偶合之冠", "偶数至上"):
+            prio += 12
+        if (rules.get("shou_xiu") or rules.get("an_ke") or rules.get("jia_mian")) and it.name in ("首秀", "安可", "加冕"):
+            prio += 12
         if meta.get("kind") == "insider":
             desc = getattr(it, "raw_text", "")
             if "恐惧" in desc:

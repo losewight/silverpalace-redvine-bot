@@ -86,6 +86,14 @@ def check_rules_and_state() -> None:
     m_gd.hand_levels["成对"].level = 3
     assert score_hand([Card("10", "R"), Card("10", "S")], m_gd).rumor_total == 30 + 20 + 45
 
+    # 加冕 (K/Q x2 cred each), 奇数至上/偶数至上 (retrigger pts), 血蔷之冠/金月之冠 (+3 cred/suit)
+    m_jm = ModifierState(owned_rules={"jia_mian": 1, "xue_qiang_crown": 1, "jin_yue_crown": 1})
+    ev_jm = score_hand([Card("K", "R"), Card("K", "M")], m_jm)
+    assert ev_jm.cred_total == 2.0 * 4.0 + 3.0 + 3.0, ev_jm
+    m_par = ModifierState(owned_rules={"ji_shu_zhi_shang": 1, "ou_shu_zhi_shang": 1})
+    assert score_hand([Card("9", "R"), Card("9", "S")], m_par).rumor_total == 30 + 18 + 18
+    assert score_hand([Card("8", "R"), Card("8", "S")], m_par).rumor_total == 30 + 16 + 16
+
     # 溢流 temporarily paused (auto=False) after live run showed no immediate doubling; ensure skipped
     yi_liu = ShopItem(index=0, name="溢流", raw_text="秘密线索数量加倍，最高20", price=4, buy_center=(0, 0), ocr_box=(0, 0, 1, 1), is_known=True)
     assert pick_auto_shop_item([yi_liu], RunState(clues=10)) is None
@@ -141,7 +149,7 @@ def check_catalog_cleanup() -> None:
         ("拉格", "", False),
         ("过花拉粕", "方等级， 20传闻+2可信", True),
         ("衮父", "摧毁最多2张选定传闻", True),
-        ("偶数至上上～．《人丿亠廴宀", "计分时，打出的偶数传闻〈10、8、6、4、 2）将额外触发1次", False),
+        ("偶数至上上～．《人丿亠廴宀", "计分时，打出的偶数传闻〈10、8、6、4、 2）将额外触发1次", True),
         ("众之冠", "打出的传闻包含三方类型+12可信度", True),
         ("顺与从", "打出的传闻连环类型 x3可信度", True),
         ("同乐之冠", "打出的传闻同族类型 十10可信度", True),
