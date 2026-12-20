@@ -425,12 +425,120 @@ def _classify_rank(arr: np.ndarray, x0: int, y0: int, x1: int, y1: int, template
     return best_rk, best_d, margin
 
 
+def detect_hand_slots(arr: np.ndarray) -> List[Tuple[int, int]]:
+    """Dynamically locate visible (x0, x1) card strips for any hand size (e.g. 8, 9, 10, 11 cards).
+
+    Handles both unraised cards (y=805..974) and raised cards (y=753..932) via sharp left-border
+    shadow seams (dark border -> bright white interior across >=45% of card height).
+    """
+    h = arr.shape[0]
+    db = dy_bot(h)
+    x_min, x_max = 450, 1500
+    g_u = arr[812 + db : 965 + db, x_min:x_max, :].mean(axis=2)
+    g_r = arr[760 + db : 922 + db, x_min:x_max, :].mean(axis=2)
+    white_u = (arr[820 + db : 920 + db, x_min:x_max, :] > 205).all(axis=2).mean(axis=0)
+    white_r = (arr[768 + db : 868 + db, x_min:x_max, :] > 205).all(axis=2).mean(axis=0)
+    xs = np.where((white_u > 0.5) | (white_r > 0.5))[0] + x_min
+    if len(xs) == 0:
+        return []
+    x_l, x_r = int(xs[0]), int(xs[-1])
+    if x_r - x_l < 50:
+        return []
+    score_u = ((g_u[:, :-4] < g_u[:, 4:] - 12) & (g_u[:, 4:] > 210)).mean(axis=0)
+    score_r = ((g_r[:, :-4] < g_r[:, 4:] - 12) & (g_r[:, 4:] > 210)).mean(axis=0)
+    comb_s = np.maximum(score_u, score_r)
+    peaks: List[int] = []
+    lo = max(0, x_l + 40 - x_min)
+    hi = min(len(comb_s), x_r - 40 - x_min)
+    for i in range(lo, hi):
+        v = float(comb_s[i])
+        if v >= 0.45 and v == float(comb_s[max(0, i - 12) : min(len(comb_s), i + 13)].max()):
+            px = x_min + i
+            if not peaks or px - peaks[-1] >= 40:
+                peaks.append(px)
+            elif v > float(comb_s[peaks[-1] - x_min]):
+                peaks[-1] = px
+    edges = [x_l] + [p - 1 for p in peaks] + [x_r]
+    return [(a, b) for a, b in zip(edges[:-1], edges[1:]) if b - a >= 50]
+
+
+def _detect_card_rect_span(arr: np.ndarray, sx: int, ex: int) -> Tuple[Optional[Tuple[int, int, int, int, bool]], str]:
+    h_img = arr.shape[0]
+    db = dy_bot(h_img)
+    vw = ex - sx
+    if vw < 50:
+        return None, "empty"
+
+    def _white_frac(y_a: int, y_b: int, x_a: int, x_b: int) -> float:
+        sub = arr[y_a:y_b, x_a:x_b, :]
+        if sub.size == 0:
+            return 0.0
+        return float(((sub[:, :, 0] > 215) & (sub[:, :, 1] > 215) & (sub[:, :, 2] > 215)).mean())
+
+    def _pure_white_frac(y_a: int, y_b: int, x_a: int, x_b: int) -> float:
+        sub = arr[y_a:y_b, x_a:x_b, :].astype(np.int16)
+        if sub.size == 0:
+            return 0.0
+        sat = sub.max(axis=2) - sub.min(axis=2)
+        return float(((sub[:, :, 0] > 215) & (sub[:, :, 1] > 215) & (sub[:, :, 2] > 215) & (sat < 22)).mean())
+
+    uy0, uy1 = UNRAISED_Y0 + db, UNRAISED_Y1 + db
+    ry0, ry1 = RAISED_Y0 + db, RAISED_Y1 + db
+    tx_a = sx + min(32, vw // 4)
+    tx_b = sx + min(80, max(tx_a - sx + 8, vw - 10))
+    bx_a = sx + 10
+    bx_b = max(bx_a + 8, ex - 10)
+    top_u = _white_frac(uy0 + 3, uy0 + 11, tx_a, tx_b)
+    bot_u = _white_frac(uy1 - 10, uy1 - 3, bx_a, bx_b)
+    top_r = _pure_white_frac(ry0 + 3, ry0 + 11, tx_a, tx_b)
+    bot_r = _white_frac(ry1 - 10, ry1 - 3, bx_a, bx_b)
+    bot_deep = _pure_white_frac(945 + db, 970 + db, bx_a, bx_b)
+
+    if top_r >= 0.80 and bot_r >= 0.80 and bot_deep < 0.30:
+        y0, y1, raised = RAISED_TOP_Y + db, ry1, True
+    elif (top_u >= 0.85 and bot_u >= 0.80 and bot_deep >= 0.60) or (
+        top_r < 0.45 and top_u >= 0.85 and bot_u >= 0.76 and bot_deep >= 0.60
+    ):
+        y0, y1, raised = uy0, uy1, False
+    else:
+        return None, f"animating(tr={top_r:.2f},br={bot_r:.2f},tu={top_u:.2f},bu={bot_u:.2f},bd={bot_deep:.2f})"
+    return (sx, y0, ex, y1, raised), "ok"
+
+
 def read_hand(arr: np.ndarray, templates: Optional[Dict[str, Tuple[np.ndarray, float]]] = None) -> Tuple[List[Card], List[str]]:
     arr, _, _ = to_client_frame(arr)
     if templates is None:
         templates = get_templates()
     cards: List[Card] = []
     warnings: List[str] = []
+
+    spans = detect_hand_slots(arr)
+    if spans:
+        for i, (sx, ex) in enumerate(spans):
+            rect, status = _detect_card_rect_span(arr, sx, ex)
+            if status == "empty":
+                continue
+            if status != "ok" or rect is None:
+                warnings.append(f"slot{i}:{status}")
+                continue
+            x0, y0, x1, y1, raised = rect
+            suit, suit_dist = _classify_suit(arr, x0, y0, x1, y1)
+            # Card graphic keeps ~110px natural width even when overlapped by its right neighbor.
+            rank, rank_dist, rank_margin = _classify_rank(arr, x0, y0, x0 + max(x1 - x0, 108), y1, templates)
+            if suit_dist > 28.0:
+                warnings.append(f"slot{i}:suit_dist={suit_dist:.1f}")
+            if rank_dist > 0.16 or rank_margin < 0.015:
+                warnings.append(f"slot{i}:rank={rank}(d={rank_dist:.3f},m={rank_margin:.3f})")
+            cards.append(Card(
+                rank=rank,
+                suit=suit,
+                slot=i,
+                raised=raised,
+                rank_conf=max(0.0, 1.0 - rank_dist),
+                suit_dist=suit_dist,
+                rect=(x0, y0, x1, y1),
+            ))
+        return cards, warnings
 
     for i in range(8):
         rect, status = _detect_card_rect(arr, i)

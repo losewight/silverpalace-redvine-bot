@@ -52,8 +52,10 @@ def select_and_verify(
     diag: Optional[Dict[str, Any]] = None,
     initial_raised: Optional[set] = None,
     screen_h: Optional[int] = None,
+    slot_rects: Optional[Dict[int, Tuple[int, int, int, int]]] = None,
 ) -> bool:
     target_set = set(target_slots)
+    cur_rects: Dict[int, Tuple[int, int, int, int]] = dict(slot_rects or {})
     non_hand_streak = 0
     prev_missing: Optional[set] = None
     trace: List[Dict[str, Any]] = []
@@ -93,6 +95,7 @@ def select_and_verify(
                     cur = {c.slot for c in cards if c.raised}
                     if cur == prev_clean:
                         raised_set = cur
+                        cur_rects = {c.slot: c.rect for c in cards if c.rect is not None}
                         break
                     prev_clean = cur
                     time.sleep(0.12)
@@ -111,12 +114,25 @@ def select_and_verify(
         trace.append({"a": attempt, "r": sorted(raised_set), "m": sorted(missing), "e": sorted(extra), "rst": force_reset})
         client.bring_to_front()
         click_delay = 45 if attempt == 0 else 90
+
+        def _pt_for(s: int) -> Tuple[int, int]:
+            rc = cur_rects.get(s)
+            if rc is not None:
+                return ((rc[0] + rc[2]) // 2, 898 + dy_bot(h))
+            return slot_click_point(s, raised=False, h=h)
+
         if force_reset:
             client.batch_clicks([ui_point("reset", h)], delay_ms=0)
             time.sleep(0.22 if attempt == 0 else 0.35)
-            pts = [slot_click_point(s, raised=False, h=h) for s in sorted(target_set)]
+            # Re-read layout after reset only if rects missing for any target slot
+            if any(s not in cur_rects for s in target_set):
+                arr_r, _ = grabber.grab(prefer_mss=True)
+                if detect_screen(arr_r) == "hand":
+                    cards_r, _ = read_hand(arr_r)
+                    cur_rects.update({c.slot: c.rect for c in cards_r if c.rect is not None})
+            pts = [_pt_for(s) for s in sorted(target_set)]
         else:
-            pts = [slot_click_point(s, raised=False, h=h) for s in sorted(missing)]
+            pts = [_pt_for(s) for s in sorted(missing)]
         if pts:
             client.batch_clicks(pts, delay_ms=click_delay)
         time.sleep(0.28 if attempt == 0 else 0.45)
@@ -217,6 +233,7 @@ def play_current_round(
     empty_streak = 0
     anim_streak = 0
     deal_wait_streak = 0
+    round_full_hand = 8
     preview_mismatch_streak = 0
     pending_play_check: Optional[Dict[str, Any]] = None
     for _ in range(max_actions * 3):
@@ -331,9 +348,10 @@ def play_current_round(
             return dump_anomaly(im, "empty_hand_read", state, {"actions": actions_done}, log_path=log_path)
         empty_streak = 0
 
-        # After playing 2 cards (e.g. 成对), the score animation briefly holds a transient 6-card
-        # frame (slots 1..6) for ~1s before refilling to 8; wait for the refill so slot indices match.
-        if 0 < len(cards) < 8 and deal_wait_streak < 8:
+        # Wait for transient mid-deal refill frames (supports 8-card, 10-card, and 特权 expanded hands).
+        if len(cards) > round_full_hand:
+            round_full_hand = len(cards)
+        if 0 < len(cards) < round_full_hand and deal_wait_streak < 8:
             deal_wait_streak += 1
             time.sleep(0.28)
             continue
@@ -467,7 +485,11 @@ def play_current_round(
 
         sel_diag: Dict[str, Any] = {}
         init_raised = {c.slot for c in cards if c.raised}
-        ok = select_and_verify(client, grabber, plan.slots, diag=sel_diag, initial_raised=init_raised, screen_h=arr.shape[0])
+        init_rects = {c.slot: c.rect for c in cards if c.rect is not None}
+        ok = select_and_verify(
+            client, grabber, plan.slots, diag=sel_diag,
+            initial_raised=init_raised, screen_h=arr.shape[0], slot_rects=init_rects,
+        )
         if not ok:
             if sel_diag.get("last_screen") and sel_diag["last_screen"] != "hand":
                 append_event_log(log_path, {"event": "selection_aborted_screen_changed", "screen": sel_diag["last_screen"], "target_slots": plan.slots})

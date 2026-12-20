@@ -34,7 +34,7 @@ _STRAIGHT_WINDOWS: Tuple[Tuple[int, Tuple[int, ...]], ...] = (
 _STRAIGHT_MASKS_SET = frozenset(m for m, _ in _STRAIGHT_WINDOWS)
 
 _COMBOS_5: Dict[int, Tuple[Tuple[int, int, int, int, int], ...]] = {
-    n: tuple(combinations(range(n), 5)) for n in range(5, 10)
+    n: tuple(combinations(range(n), 5)) for n in range(5, 14)
 }
 
 _SUIT_RULE_IDS = ("xue_qiang_crown", "shuang_xue_crown", "chang_feng_crown", "jin_yue_crown")
