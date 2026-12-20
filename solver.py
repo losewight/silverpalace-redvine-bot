@@ -308,6 +308,7 @@ def _paired_mc_discard(
     plays_left: int,
     discards_left: int,
     n_samples: int = 16,
+    min_mult: float = 1.06,
 ) -> Optional[MovePlan]:
     """Paired Monte-Carlo discard selector (adapted from Gloaming02/silverpalace-auto strategy.py).
 
@@ -398,7 +399,7 @@ def _paired_mc_discard(
 
     if best_drop is None:
         return None
-    if plays_left > 1 and best_metric[1] <= cur_score * 1.06:
+    if plays_left > 1 and best_metric[1] <= cur_score * min_mult:
         return None
     drop_cards = [hand[i] for i in best_drop]
     p_hit = best_metric[0] / len(samples)
@@ -447,17 +448,37 @@ def decide_move(
     goal = float(remaining_needed if plays_left == 1 else needed_per_play)
     rules = mods.owned_rules or {}
     if discards_left > 0 and plays_left >= 1:
+        # Discard-budget pacing: stop frontloading all discards before Hand 1.
+        # Reserve discards for remaining plays unless current hand is bricked (散证) or final play.
+        slack = discards_left - plays_left
+        if plays_left == 1:
+            mc_mult, floor_ratio = 1.00, 1.01
+        elif slack >= 1:
+            # Surplus discards (e.g. 5 discards for 3 plays with 挑剔)
+            mc_mult, floor_ratio = 1.06, 0.85
+        elif slack == 0:
+            # Exactly 1 discard per remaining play: stop burning on marginal upgrades
+            mc_mult, floor_ratio = 1.18, 0.72
+        elif slack == -1:
+            # Tight (e.g. 2 discards for 3 plays): keep discard if current made hand hits >=55% goal
+            mc_mult, floor_ratio = 1.28, 0.55
+        else:
+            # Scarce (e.g. 1 discard for 3 plays): only spend on 散证 or truly dead hand (<40% goal)
+            mc_mult, floor_ratio = 1.35, 0.40
+
         # Don't break monster hands when multiple plays remain; respect 穷途之冠 (>=2 discards -> +15 cred).
         hold_monster = plays_left > 1 and play_ev.hand_name in ("三二互证", "四条", "同花顺")
         hold_qiongtu = discards_left == 2 and bool(rules.get("qiong_tu_crown")) and plays_left > 1 and play_ev.score >= goal * 0.55
         should_try_disc = (
             plays_left == 1
             or play_ev.hand_name == "散证"
-            or play_ev.score < goal * 0.85
-            or (discards_left >= 3 and play_ev.score < goal and play_ev.score < 1000)
+            or play_ev.score < goal * floor_ratio
+            or (discards_left >= 3 and slack >= 1 and play_ev.score < goal and play_ev.score < 1000)
         )
         if should_try_disc and not hold_monster and not hold_qiongtu:
-            mc_plan = _paired_mc_discard(hand, mods, deck, goal, play_ev.score, plays_left, discards_left)
+            mc_plan = _paired_mc_discard(
+                hand, mods, deck, goal, play_ev.score, plays_left, discards_left, min_mult=mc_mult,
+            )
             if mc_plan is not None:
                 return mc_plan
             candidates: List[MovePlan] = []
@@ -473,7 +494,7 @@ def decide_move(
             if candidates:
                 best_disc = max(candidates, key=lambda p: p.expected_score)
                 if play_ev.hand_name == "散证" or (
-                    play_ev.score < needed_per_play and best_disc.expected_score > play_ev.score * 1.15
+                    play_ev.score < goal * floor_ratio and best_disc.expected_score > play_ev.score * max(1.15, mc_mult)
                 ):
                     return best_disc
 

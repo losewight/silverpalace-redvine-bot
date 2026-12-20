@@ -161,7 +161,21 @@ def check_straight_solver() -> None:
     dt_ms = (time.perf_counter() - t0) * 1000
     assert mv_r11.action == "discard", (mv_r11, dt_ms)
     assert dt_ms < 250, f"MC solver too slow: {dt_ms:.1f} ms"
-    print(f"  [PASS] R11 MC discard in {dt_ms:.1f} ms: {mv_r11.reason}")
+    # Discard-budget pacing: with only 1 discard left for 3 plays (scarce), keep it if current made hand >= 40% goal!
+    mv_pace = decide_move(r11_hand, m_r11, 0, 12000, plays_left=3, discards_left=1, deck=DeckTracker())
+    assert mv_pace.action == "play" and mv_pace.hand_name == "成对", mv_pace
+    # But if current hand is 散证 (garbage), still discard even with scarce budget!
+    brick_hand = [
+        Card("A", "R", slot=0), Card("Q", "S", slot=1), Card("9", "F", slot=2),
+        Card("7", "M", slot=3), Card("5", "R", slot=4), Card("4", "S", slot=5),
+        Card("3", "F", slot=6), Card("2", "M", slot=7),
+    ]
+    mv_brick = decide_move(brick_hand, m_r11, 0, 12000, plays_left=3, discards_left=1, deck=DeckTracker())
+    assert mv_brick.action == "discard", mv_brick
+    # On final play (plays_left=1), spend the last discard aggressively!
+    mv_fin = decide_move(r11_hand, m_r11, 0, 4000, plays_left=1, discards_left=1, deck=DeckTracker())
+    assert mv_fin.action == "discard", mv_fin
+    print(f"  [PASS] R11 MC discard in {dt_ms:.1f} ms: {mv_r11.reason} | pacing guard ok")
 
     # 0 discards left, >=2 plays left, weak 散证 vs big deficit -> pseudo-discard 5 off-suit cards!
     flush_dig = [

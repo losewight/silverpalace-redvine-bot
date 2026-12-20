@@ -35,6 +35,7 @@ ITEM_TO_RULE: Dict[str, str] = {
     "二进之冠": "er_jin_crown",       # 仅2张参与计分 +15 可信度
     "公信之冠": "gong_xin_crown",     # 牌型等级总和 ×2 加至可信度
     "双子之冠": "shuang_zi_crown",    # 成对类型 +8 可信度（16:05 实测 + cards.json 验证）
+    "穷途之冠": "qiong_tu_crown",     # 剩余弃牌>=2 时 +15 可信度（标记规则，供 solver 保留弃牌）
 }
 
 # Each rule receives (hand_name, scoring_cards, mods, count) and returns (rumor_add, cred_add, cred_mult).
