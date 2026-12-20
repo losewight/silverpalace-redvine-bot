@@ -2,8 +2,14 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+
+
+def _new_run_id() -> str:
+    return f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
 
 from models import HandTypeStats, ModifierState
 from scoring import ITEM_TO_RULE
@@ -25,6 +31,7 @@ class RunState:
     modifiers: ModifierState = field(default_factory=ModifierState)
     speed_checked: bool = False
     no_face: bool = False
+    run_id: str = field(default_factory=_new_run_id)
     owned_items: List[Dict[str, Any]] = field(default_factory=list)
     history: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -160,6 +167,7 @@ class RunState:
             modifiers=mods,
             speed_checked=bool(d.get("speed_checked", False)),
             no_face=bool(d.get("no_face", False)),
+            run_id=str(d.get("run_id") or _new_run_id()),
             owned_items=list(d.get("owned_items") or []),
             history=list(d.get("history") or []),
         )

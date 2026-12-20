@@ -11,7 +11,7 @@ from state import RunState
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_LOG_PATH = os.path.join(SCRIPT_DIR, "unattended_log.jsonl")
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def append_event_log(log_path: Optional[str], event: Dict[str, Any]) -> None:
@@ -43,6 +43,7 @@ def dump_anomaly(
         "status": "paused",
         "reason": reason,
         "screenshot": out_path,
+        "run_id": state.run_id,
         "difficulty": state.difficulty,
         "round": state.round,
         "clues": state.clues,

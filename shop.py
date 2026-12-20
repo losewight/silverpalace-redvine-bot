@@ -229,6 +229,7 @@ def shop_buy_slot(
         buy_rec = {
             "name": target.name,
             "price": target.price,
+            "clues_before": clues_before,
             "clues_after": clues_after,
             "edition_cred": edition_cred,
             "edition_rumor": edition_rumor,
@@ -237,8 +238,15 @@ def shop_buy_slot(
             "upgrade": list(upgrade) if upgrade else None,
         }
         state.log("buy", **buy_rec)
-        append_event_log(log_path, {"event": "buy", **buy_rec, "desc": target.raw_text[:120] if target.raw_text else None,
-                                    "banner": anim_text[:120] if anim_text else None})
+        append_event_log(log_path, {
+            "event": "buy",
+            "run_id": state.run_id,
+            "difficulty": state.difficulty,
+            "round": state.round,
+            **buy_rec,
+            "desc": target.raw_text[:120] if target.raw_text else None,
+            "banner": anim_text[:120] if anim_text else None,
+        })
     if hud_after.get("insiders_max") is not None:
         state.modifiers.insider_cap = int(hud_after["insiders_max"])
     if hud_after.get("insiders") is not None:
@@ -309,7 +317,15 @@ def shop_refresh(
         ok = clues_after < clues_before
     else:
         ok = bool(sig_after) and (sig_after != sig_before)
-    append_event_log(log_path, {"event": "shop_refresh", "ok": ok, "clues_before": clues_before, "clues_after": clues_after})
+    append_event_log(log_path, {
+        "event": "shop_refresh",
+        "run_id": state.run_id,
+        "difficulty": state.difficulty,
+        "round": state.round,
+        "ok": ok,
+        "clues_before": clues_before,
+        "clues_after": clues_after,
+    })
     return {
         "status": "ok" if ok else "no_change",
         "clues_before": clues_before,
@@ -333,6 +349,7 @@ def auto_shop_phase(
     bought_any: List[Dict[str, Any]] = []
     unseen: List[str] = []
     refreshes_used = 0
+    seen_offer_sigs: set = set()
     for _ in range(10):
         arr_s, im_s = grabber.grab(prefer_mss=True)
         if detect_screen(arr_s) != "shop":
@@ -345,6 +362,30 @@ def auto_shop_phase(
         if hud_s.get("insiders") is not None:
             state.modifiers.insider_count = int(hud_s["insiders"])
         items, _ = parse_shop_items(im_s, ocr, include_desc=True)
+        offer_sig = (refreshes_used, tuple((it.index, it.name, it.price) for it in items))
+        if items and offer_sig not in seen_offer_sigs:
+            seen_offer_sigs.add(offer_sig)
+            append_event_log(log_path, {
+                "event": "shop_offers",
+                "run_id": state.run_id,
+                "difficulty": state.difficulty,
+                "round": state.round,
+                "refresh_idx": refreshes_used,
+                "clues": state.clues,
+                "insiders": state.modifiers.insider_count,
+                "insider_cap": state.modifiers.insider_cap,
+                "items": [
+                    {
+                        "index": it.index,
+                        "name": it.name,
+                        "price": it.price,
+                        "known": it.is_known,
+                        "auto": bool(SHOP_CATALOG.get(it.name, {}).get("auto", False)),
+                        "desc": it.raw_text[:120] if it.raw_text else "",
+                    }
+                    for it in items
+                ],
+            })
         for it in items:
             if not it.is_known and it.name not in unseen:
                 unseen.append(it.name)

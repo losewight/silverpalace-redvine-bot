@@ -567,6 +567,8 @@ def play_current_round(
         if not clicked:
             return dump_anomaly(im2, "action_click_swallowed", state, {"action": plan.action, "slots": plan.slots, "attempts": 4, "actions": actions_done}, log_path=log_path)
 
+        plays_before = int(state.plays_left)
+        discards_before = int(state.discards_left)
         state.mark_seen([c.key() for c in cards])
         if plan.action == "discard":
             state.discards_left = max(0, state.discards_left - 1)
@@ -582,6 +584,19 @@ def play_current_round(
             "opp_score": int(hud["opp_score"]),
         }
         actions_done.append(act_rec)
+        act_log_rec = {
+            "run_id": state.run_id,
+            "difficulty": state.difficulty,
+            "round": state.round,
+            "no_face": state.no_face,
+            "hand": [str(c) for c in cards],
+            "plays_left": plays_before,
+            "discards_left": discards_before,
+            "clues": state.clues,
+            "insiders_owned": [str(x.get("name", "")) for x in state.owned_items if x.get("kind") == "insider"],
+            "reason": plan.reason,
+            **act_rec,
+        }
         if plan.action == "play":
             try:
                 ev_now = score_hand(plan.cards, state.modifiers)
@@ -620,7 +635,7 @@ def play_current_round(
             except Exception:
                 pending_play_check = {"round": state.round, "hand_name": plan.hand_name, "expected": float(plan.expected_score), "score_before": int(hud["our_score"])}
         state.log(plan.action, **act_rec)
-        append_event_log(log_path, {"round": state.round, **act_rec})
+        append_event_log(log_path, act_log_rec)
         time.sleep(0.35)
 
     return dump_anomaly(grabber.grab(prefer_mss=False)[1], "max_actions_exceeded", state, {"actions": actions_done}, log_path=log_path)

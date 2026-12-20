@@ -96,7 +96,7 @@ def run_campaign(
         soft_streak = 0
         victory_stage_counted = False
         defeats += 1
-        append_event_log(log_path, {"event": "defeat", "difficulty": state.difficulty, "round": state.round, "defeats": defeats, "stages_cleared": stages_cleared, "rounds_cleared": rounds_cleared})
+        append_event_log(log_path, {"event": "defeat", "run_id": state.run_id, "difficulty": state.difficulty, "round": state.round, "defeats": defeats, "stages_cleared": stages_cleared, "rounds_cleared": rounds_cleared})
         rr = handle_reward_screen(client, grabber, ocr, state, "defeat", keep_stamina=keep_stamina, log_path=log_path)
         if rr.get("status") != "ok":
             return rr
@@ -112,7 +112,7 @@ def run_campaign(
         if not victory_stage_counted:
             stages_cleared += 1
             victory_stage_counted = True
-            append_event_log(log_path, {"event": "stage_cleared", "difficulty": state.difficulty, "stamina": list(stamina) if stamina else None})
+            append_event_log(log_path, {"event": "stage_cleared", "run_id": state.run_id, "difficulty": state.difficulty, "stamina": list(stamina) if stamina else None})
         rr = handle_reward_screen(client, grabber, ocr, state, "reward", keep_stamina=keep_stamina, log_path=log_path)
         if rr.get("status") != "ok":
             return rr
@@ -377,7 +377,7 @@ def run_campaign(
                     new_no_face = detected_no_face or (state.no_face and next_diff.startswith("L3-"))
                 state = RunState(difficulty=next_diff, speed_checked=state.speed_checked, no_face=new_no_face)
                 save_state(state, state_path)
-                append_event_log(log_path, {"event": "started_next_stage", "difficulty": next_diff, "no_face": new_no_face, "prev_round_total": next_diff_idx, "stamina": stamina})
+                append_event_log(log_path, {"event": "started_next_stage", "run_id": state.run_id, "difficulty": next_diff, "no_face": new_no_face, "prev_round_total": next_diff_idx, "stamina": stamina})
                 time.sleep(2.2)
                 continue
 

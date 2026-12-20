@@ -190,7 +190,8 @@ def check_straight_solver() -> None:
     assert len(dt_nf.remaining()) == 40
     assert dt_nf.remaining_rank_count("J") == 0 and dt_nf.remaining_suit_count("R") == 10
     st_nf = RunState(difficulty="L3-D1", clues=20, no_face=True)
-    assert RunState.from_dict(st_nf.to_dict()).no_face is True
+    rt_nf = RunState.from_dict(st_nf.to_dict())
+    assert rt_nf.no_face is True and rt_nf.run_id == st_nf.run_id and len(rt_nf.run_id) >= 16
     for bad in ("加冕", "首秀", "安可"):
         it_bad = ShopItem(index=0, name=bad, raw_text="", price=5, buy_center=(0, 0), ocr_box=(0, 0, 1, 1), is_known=True)
         assert pick_auto_shop_item([it_bad], st_nf) is None, bad
