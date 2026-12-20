@@ -124,7 +124,7 @@ def select_and_verify(
 
 
 def build_deck_tracker(state: RunState) -> DeckTracker:
-    dt = DeckTracker()
+    dt = DeckTracker(no_face=state.no_face)
     dt.seen = {(r, s) for r, s in state.deck_seen}
     return dt
 

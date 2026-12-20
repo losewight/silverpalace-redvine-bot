@@ -40,6 +40,8 @@ def pick_auto_shop_item(items: List[Any], state: RunState) -> Optional[Any]:
         meta = SHOP_CATALOG.get(it.name, {})
         if not meta.get("auto", False):
             continue
+        if state.no_face and it.name in ("加冕", "首秀", "安可"):
+            continue
         if it.name == "溢流" and min(20, (clues - it.price) * 2) <= clues:
             continue
         if meta.get("kind") == "insider" and m.insider_count >= m.insider_cap:

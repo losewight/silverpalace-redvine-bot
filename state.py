@@ -24,6 +24,7 @@ class RunState:
     round_targets: Dict[str, int] = field(default_factory=dict)
     modifiers: ModifierState = field(default_factory=ModifierState)
     speed_checked: bool = False
+    no_face: bool = False
     owned_items: List[Dict[str, Any]] = field(default_factory=list)
     history: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -158,6 +159,7 @@ class RunState:
             round_targets={str(k): int(v) for k, v in (d.get("round_targets") or {}).items()},
             modifiers=mods,
             speed_checked=bool(d.get("speed_checked", False)),
+            no_face=bool(d.get("no_face", False)),
             owned_items=list(d.get("owned_items") or []),
             history=list(d.get("history") or []),
         )

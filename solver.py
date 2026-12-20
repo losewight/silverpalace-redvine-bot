@@ -12,10 +12,16 @@ from scoring import score_hand
 
 
 class DeckTracker:
-    """Tracks the 52-card deck within a round for exact draw probability math."""
+    """Tracks the remaining deck within a round (52 cards, or 40 cards when no_face=True)."""
 
-    def __init__(self) -> None:
+    def __init__(self, no_face: bool = False) -> None:
+        self.no_face = bool(no_face)
         self.reset_round()
+
+    def _active_ranks(self) -> Tuple[str, ...]:
+        if self.no_face:
+            return tuple(r for r in RANKS if r not in ("J", "Q", "K"))
+        return tuple(RANKS)
 
     def reset_round(self) -> None:
         self.seen: Set[Tuple[str, str]] = set()
@@ -27,15 +33,17 @@ class DeckTracker:
     def remaining(self) -> List[Card]:
         return [
             Card(r, s)
-            for r in RANKS
+            for r in self._active_ranks()
             for s in SUITS
             if (r, s) not in self.seen
         ]
 
     def remaining_suit_count(self, suit: str) -> int:
-        return sum(1 for r in RANKS if (r, suit) not in self.seen)
+        return sum(1 for r in self._active_ranks() if (r, suit) not in self.seen)
 
     def remaining_rank_count(self, rank: str) -> int:
+        if self.no_face and rank in ("J", "Q", "K"):
+            return 0
         return sum(1 for s in SUITS if (rank, s) not in self.seen)
 
 

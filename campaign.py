@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional
 import win32gui
 from PIL import Image
 
-from coords import ui_point
+from coords import dy_bot, ui_point
 from driver import CuaClient, FastGrabber, SafetyBlockError
 from pilot import handle_reward_screen, play_current_round, ensure_speed_up
 from shop import advance_from_shop, auto_shop_phase
@@ -100,7 +100,7 @@ def run_campaign(
         rr = handle_reward_screen(client, grabber, ocr, state, "defeat", keep_stamina=keep_stamina, log_path=log_path)
         if rr.get("status") != "ok":
             return rr
-        state = RunState(difficulty=state.difficulty, speed_checked=state.speed_checked)
+        state = RunState(difficulty=state.difficulty, speed_checked=state.speed_checked, no_face=state.no_face)
         save_state(state, state_path)
         time.sleep(1.6)
         return None
@@ -314,6 +314,11 @@ def run_campaign(
                     return out
                 cr = ocr_click_target(client, grabber, ocr, state, "挑战", prefer_bottom=True)
                 if cr.get("status") != "ok":
+                    if cr.get("status") == "paused" and str(cr.get("reason", "")).startswith("ocr_target_not_found:") and soft_streak < 4:
+                        soft_streak += 1
+                        append_event_log(log_path, {"event": "soft_retry", "reason": cr.get("reason"), "streak": soft_streak, "screen": "char_select"})
+                        time.sleep(0.6)
+                        continue
                     return cr
                 time.sleep(1.0)
                 continue
@@ -321,11 +326,25 @@ def run_campaign(
             if scr == "stage_select":
                 unknown_streak = 0
                 victory_stage_counted = False
+                ss_txt = "".join(getattr(ln, "compact", "") for ln in lines)
+                if "没有人物传闻" not in ss_txt and "劳伦" not in ss_txt:
+                    db_ss = dy_bot(im.height)
+                    tr_lines = ocr.recognize_roi(im, (300, 810 + db_ss, 860, 960 + db_ss), upscale=2, pad=6, det=True)
+                    ss_txt += "".join(getattr(ln, "compact", "") for ln in tr_lines)
+                detected_no_face = ("没有人物传闻" in ss_txt) or ("劳伦" in ss_txt)
                 if find_text_center(lines, "继续游戏", prefer_bottom=True) is not None:
                     cr = ocr_click_target(client, grabber, ocr, state, "继续游戏", prefer_bottom=True)
                     if cr.get("status") != "ok":
+                        if cr.get("status") == "paused" and str(cr.get("reason", "")).startswith("ocr_target_not_found:") and soft_streak < 4:
+                            soft_streak += 1
+                            append_event_log(log_path, {"event": "soft_retry", "reason": cr.get("reason"), "streak": soft_streak, "screen": "stage_select"})
+                            time.sleep(0.6)
+                            continue
                         return cr
-                    append_event_log(log_path, {"event": "resumed_in_progress_stage"})
+                    if detected_no_face and not state.no_face:
+                        state.no_face = True
+                        save_state(state, state_path)
+                    append_event_log(log_path, {"event": "resumed_in_progress_stage", "no_face": state.no_face})
                     time.sleep(2.2)
                     continue
                 stamina = parse_stamina(im, ocr, "stage_select")
@@ -335,6 +354,11 @@ def run_campaign(
                     return out
                 cr = ocr_click_target(client, grabber, ocr, state, "开始竞秘", prefer_bottom=True)
                 if cr.get("status") != "ok":
+                    if cr.get("status") == "paused" and str(cr.get("reason", "")).startswith("ocr_target_not_found:") and soft_streak < 4:
+                        soft_streak += 1
+                        append_event_log(log_path, {"event": "soft_retry", "reason": cr.get("reason"), "streak": soft_streak, "screen": "stage_select"})
+                        time.sleep(0.6)
+                        continue
                     return cr
                 next_diff_idx = state.round_total
                 if pending_new_layer:
@@ -342,12 +366,18 @@ def run_campaign(
                     next_layer = (int(m_ly.group(1)) + 1) if m_ly else max(2, layers_checked_cleared + 1)
                     next_diff = f"L{next_layer}-D1"
                     pending_new_layer = False
-                    append_event_log(log_path, {"event": "layer_switched", "new_difficulty": next_diff})
+                    new_no_face = detected_no_face or (next_layer == 3)
+                    append_event_log(log_path, {"event": "layer_switched", "new_difficulty": next_diff, "no_face": new_no_face})
+                elif detected_no_face and not state.difficulty.startswith("L3-"):
+                    next_diff = "L3-D1"
+                    new_no_face = True
+                    append_event_log(log_path, {"event": "layer_switched", "new_difficulty": next_diff, "no_face": True})
                 else:
                     next_diff = _next_difficulty_label(state.difficulty, prev_round_total=next_diff_idx)
-                state = RunState(difficulty=next_diff, speed_checked=state.speed_checked)
+                    new_no_face = detected_no_face or (state.no_face and next_diff.startswith("L3-"))
+                state = RunState(difficulty=next_diff, speed_checked=state.speed_checked, no_face=new_no_face)
                 save_state(state, state_path)
-                append_event_log(log_path, {"event": "started_next_stage", "difficulty": next_diff, "prev_round_total": next_diff_idx, "stamina": stamina})
+                append_event_log(log_path, {"event": "started_next_stage", "difficulty": next_diff, "no_face": new_no_face, "prev_round_total": next_diff_idx, "stamina": stamina})
                 time.sleep(2.2)
                 continue
 
