@@ -1,0 +1,177 @@
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from models import HandTypeStats, ModifierState
+from scoring import ITEM_TO_RULE
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_STATE_PATH = os.path.join(SCRIPT_DIR, "run_state.json")
+
+
+@dataclass
+class RunState:
+    difficulty: str = "II"
+    round: int = 1
+    round_total: int = 8
+    plays_left: int = 4
+    discards_left: int = 4
+    clues: Optional[int] = None
+    deck_seen: List[List[str]] = field(default_factory=list)  # [[rank, suit], ...]
+    round_targets: Dict[str, int] = field(default_factory=dict)
+    modifiers: ModifierState = field(default_factory=ModifierState)
+    speed_checked: bool = False
+    owned_items: List[Dict[str, Any]] = field(default_factory=list)
+    history: List[Dict[str, Any]] = field(default_factory=list)
+
+    def reset_round(self, new_round: Optional[int] = None, round_total: Optional[int] = None) -> None:
+        if new_round is not None:
+            self.round = new_round
+        if round_total is not None:
+            self.round_total = round_total
+        self.plays_left = 4
+        self.discards_left = 4
+        self.deck_seen = []
+
+    def mark_seen(self, keys: List[Tuple[str, str]]) -> None:
+        existing = {(r, s) for r, s in self.deck_seen}
+        for r, s in keys:
+            if (r, s) not in existing:
+                self.deck_seen.append([r, s])
+                existing.add((r, s))
+
+    def log(self, event: str, **data: Any) -> None:
+        entry: Dict[str, Any] = {"round": self.round, "event": event}
+        entry.update(data)
+        self.history.append(entry)
+        if len(self.history) > 80:
+            self.history = self.history[-80:]
+
+    def apply_purchase(
+        self,
+        name: str,
+        kind: str,
+        upgrade: Optional[Tuple[str, int, int]] = None,
+        edition_cred: int = 0,
+        edition_rumor: int = 0,
+        edition_euphoria: bool = False,
+        insider_cap_bonus: int = 0,
+        price: Optional[int] = None,
+        desc: str = "",
+    ) -> None:
+        m = self.modifiers
+        if kind == "insider":
+            if insider_cap_bonus:
+                m.insider_cap = min(10, m.insider_cap + insider_cap_bonus)
+            m.insider_count = min(m.insider_cap, m.insider_count + 1)
+            if name == "血亲之冠":
+                m.bloodline_crown = True
+            elif name == "孪生之冠":
+                # Verified live 2026-12-20: +50 rumor on pair-type hands applies, but the 愉悦
+                # "可信度×1.5" is NOT a global cred multiplier (成对 460 vs 690 expected, 同族 1341 vs 2011).
+                m.twin_crown = True
+            elif name == "默契之冠":
+                m.tacit_crown = True
+            elif name == "承继之冠":
+                m.inherit_crown = True
+            elif name == "同谋":
+                m.conspirator = True
+            elif name == "互斥集":
+                m.mutual_exclusion = True
+            rid = ITEM_TO_RULE.get(name)
+            if rid:
+                m.owned_rules[rid] = m.owned_rules.get(rid, 0) + 1
+            if edition_cred:
+                m.extra_cred_flat += edition_cred
+            if edition_rumor:
+                m.extra_rumor_flat += edition_rumor
+            if edition_euphoria:
+                m.euphoria_count += 1
+            self.owned_items.append({
+                "name": name,
+                "kind": kind,
+                "price": price,
+                "rule": rid,
+                "edition_cred": edition_cred,
+                "edition_rumor": edition_rumor,
+                "edition_euphoria": edition_euphoria,
+                "insider_cap_bonus": insider_cap_bonus,
+                "desc": desc[:120] if desc else "",
+            })
+        elif kind == "lager" and upgrade is not None:
+            hname, dr, dc = upgrade
+            if hname in m.hand_levels:
+                m.upgrade(hname, dr, dc)
+        elif name == "白银生长":
+            m.silver_growth += 1
+            self.owned_items.append({"name": name, "kind": kind, "price": price, "desc": desc[:120] if desc else ""})
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "RunState":
+        md = d.get("modifiers") or {}
+        hl_raw = md.get("hand_levels") or {}
+        default_hl = ModifierState().hand_levels
+        hand_levels: Dict[str, HandTypeStats] = {}
+        for k, def_st in default_hl.items():
+            if k in hl_raw and isinstance(hl_raw[k], dict):
+                v = hl_raw[k]
+                hand_levels[k] = HandTypeStats(
+                    name=v.get("name", k),
+                    base_rumor=int(v.get("base_rumor", def_st.base_rumor)),
+                    base_cred=int(v.get("base_cred", def_st.base_cred)),
+                    level=int(v.get("level", def_st.level)),
+                    verified=bool(v.get("verified", def_st.verified)),
+                )
+            else:
+                hand_levels[k] = def_st
+        mods = ModifierState(
+            bloodline_crown=bool(md.get("bloodline_crown", False)),
+            twin_crown=bool(md.get("twin_crown", False)),
+            tacit_crown=bool(md.get("tacit_crown", False)),
+            inherit_crown=bool(md.get("inherit_crown", False)),
+            conspirator=bool(md.get("conspirator", False)),
+            mutual_exclusion=bool(md.get("mutual_exclusion", False)),
+            silver_growth=int(md.get("silver_growth", 0)),
+            insider_count=int(md.get("insider_count", 0)),
+            insider_cap=int(md.get("insider_cap", 5)),
+            global_euphoria=bool(md.get("global_euphoria", False)),
+            euphoria_count=int(md.get("euphoria_count", 0)),
+            extra_rumor_flat=int(md.get("extra_rumor_flat", 0)),
+            extra_cred_flat=int(md.get("extra_cred_flat", 0)),
+            owned_rules={str(k): int(v) for k, v in (md.get("owned_rules") or {}).items()},
+            hand_levels=hand_levels,
+        )
+        return cls(
+            difficulty=str(d.get("difficulty", "II")),
+            round=int(d.get("round", 1)),
+            round_total=int(d.get("round_total", 8)),
+            plays_left=int(d.get("plays_left", 4)),
+            discards_left=int(d.get("discards_left", 4)),
+            clues=d.get("clues"),
+            deck_seen=[list(x) for x in d.get("deck_seen", [])],
+            round_targets={str(k): int(v) for k, v in (d.get("round_targets") or {}).items()},
+            modifiers=mods,
+            speed_checked=bool(d.get("speed_checked", False)),
+            owned_items=list(d.get("owned_items") or []),
+            history=list(d.get("history") or []),
+        )
+
+
+def load_state(path: str = DEFAULT_STATE_PATH) -> RunState:
+    if not os.path.exists(path):
+        return RunState()
+    with open(path, "r", encoding="utf-8") as f:
+        return RunState.from_dict(json.load(f))
+
+
+def save_state(state: RunState, path: str = DEFAULT_STATE_PATH) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state.to_dict(), f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)

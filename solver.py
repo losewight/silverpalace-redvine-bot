@@ -1,0 +1,353 @@
+from __future__ import annotations
+
+from collections import Counter
+from itertools import combinations
+from math import comb
+from typing import Iterable, List, Optional, Set, Tuple
+
+from models import Card, HandEval, ModifierState, MovePlan, RANKS, SUITS
+from scoring import score_hand
+
+
+class DeckTracker:
+    """Tracks the 52-card deck within a round for exact draw probability math."""
+
+    def __init__(self) -> None:
+        self.reset_round()
+
+    def reset_round(self) -> None:
+        self.seen: Set[Tuple[str, str]] = set()
+
+    def mark_seen(self, cards: Iterable[Card]) -> None:
+        for c in cards:
+            self.seen.add(c.key())
+
+    def remaining(self) -> List[Card]:
+        return [
+            Card(r, s)
+            for r in RANKS
+            for s in SUITS
+            if (r, s) not in self.seen
+        ]
+
+    def remaining_suit_count(self, suit: str) -> int:
+        return sum(1 for r in RANKS if (r, suit) not in self.seen)
+
+    def remaining_rank_count(self, rank: str) -> int:
+        return sum(1 for s in SUITS if (rank, s) not in self.seen)
+
+
+def _prob_at_least(pool_size: int, successes: int, draw_n: int, need: int) -> float:
+    if need <= 0:
+        return 1.0
+    if draw_n < need or successes < need or pool_size < draw_n:
+        return 0.0
+    total = comb(pool_size, draw_n)
+    if total == 0:
+        return 0.0
+    miss = 0
+    for k in range(0, need):
+        if draw_n - k <= pool_size - successes and k <= successes:
+            miss += comb(successes, k) * comb(pool_size - successes, draw_n - k)
+    return max(0.0, min(1.0, 1.0 - miss / total))
+
+
+def best_play(hand: List[Card], mods: ModifierState, remaining_needed: int) -> Tuple[List[Card], HandEval]:
+    """Enumerate all 1..5 card subsets (<=218 for 8 cards) and return best play.
+
+    If one or more subsets clear `remaining_needed` immediately (lethal), picks the
+    lethal combo that requires the FEWEST card clicks (saves animation & click time).
+    """
+    best_lethal: Optional[Tuple[List[Card], HandEval]] = None
+    best_nonlethal: Optional[Tuple[List[Card], HandEval]] = None
+
+    max_k = min(5, len(hand))
+    for k in range(1, max_k + 1):
+        for combo in combinations(hand, k):
+            clist = list(combo)
+            ev = score_hand(clist, mods)
+            if ev.score > remaining_needed:
+                # Prefer verified hand type, then fewest cards to click, then higher score
+                cand_key = (ev.verified, -len(clist), ev.score)
+                if best_lethal is None:
+                    best_lethal = (clist, ev)
+                else:
+                    bl_c, bl_ev = best_lethal
+                    if cand_key > (bl_ev.verified, -len(bl_c), bl_ev.score):
+                        best_lethal = (clist, ev)
+            else:
+                # Prefer higher score; tie-break fewest cards
+                cand_key = (ev.score, -len(clist))
+                if best_nonlethal is None:
+                    best_nonlethal = (clist, ev)
+                else:
+                    bn_c, bn_ev = best_nonlethal
+                    if cand_key > (bn_ev.score, -len(bn_c)):
+                        best_nonlethal = (clist, ev)
+
+    if best_lethal is not None:
+        return best_lethal
+    if best_nonlethal is None:
+        raise ValueError("best_play: no candidate plays (empty hand?)")
+    return best_nonlethal
+
+
+def _evaluate_flush_discard(
+    hand: List[Card],
+    mods: ModifierState,
+    deck: DeckTracker,
+) -> Optional[MovePlan]:
+    suit_groups = {}
+    for c in hand:
+        suit_groups.setdefault(c.suit, []).append(c)
+    # Consider suits with 3 or 4 cards in hand (flush needs 5)
+    best_plan: Optional[MovePlan] = None
+    best_ev = 0.0
+    rem = deck.remaining()
+    pool_n = len(rem)
+    for suit, scards in suit_groups.items():
+        if len(scards) not in (3, 4):
+            continue
+        need = 5 - len(scards)
+        discard_cards = [c for c in hand if c.suit != suit]
+        # Can discard up to 5 non-matching cards in one action
+        discard_cards_sorted = sorted(discard_cards, key=lambda c: (c.points, c.order))[:5]
+        draw_n = len(discard_cards_sorted)
+        if draw_n < need:
+            continue
+        succ = deck.remaining_suit_count(suit)
+        p_hit = _prob_at_least(pool_n, succ, draw_n, need)
+        # Estimate flush score using current suit cards + average remaining suit card points
+        rem_suit_pts = [c.points for c in rem if c.suit == suit]
+        avg_pt = sum(rem_suit_pts) / len(rem_suit_pts) if rem_suit_pts else 8.0
+        est_cards = sorted(scards, key=lambda c: c.points, reverse=True) + [
+            Card(rank="8" if avg_pt <= 8.5 else "9", suit=suit)
+            for _ in range(need)
+        ]
+        ev_flush = score_hand(est_cards[:5], mods).score * p_hit
+        if ev_flush > best_ev:
+            best_ev = ev_flush
+            best_plan = MovePlan(
+                action="discard",
+                slots=[c.slot for c in discard_cards_sorted],
+                cards=discard_cards_sorted,
+                expected_score=ev_flush,
+                hand_name=f"弃牌搏同族({suit})",
+                is_lethal=False,
+                reason=f"已有{len(scards)}张{suit}，弃{draw_n}张，池剩{succ}/{pool_n}，凑同族概率{p_hit:.0%}，期望{ev_flush:.0f}",
+                verified=True,
+            )
+    return best_plan
+
+
+def _evaluate_pair_discard(
+    hand: List[Card],
+    mods: ModifierState,
+    deck: DeckTracker,
+) -> Optional[MovePlan]:
+    """If holding 0 pairs or 1 pair and discard is available, check odds of drawing into pair/two-pair/trips."""
+    counts = Counter(c.rank for c in hand)
+    pairs = [r for r, cnt in counts.items() if cnt >= 2]
+    # Only suggest rank discard if we don't already have >= 2 pairs / trips / flush
+    if len(pairs) >= 2 or max(counts.values()) >= 3:
+        return None
+    rem = deck.remaining()
+    pool_n = len(rem)
+    if pool_n <= 0:
+        return None
+
+    # Keep existing pair cards (if any) + highest singletons (up to 3 kept total), discard up to 5 low singletons
+    keep_set = set()
+    for r in pairs:
+        for c in hand:
+            if c.rank == r:
+                keep_set.add(c.slot)
+    singles = sorted([c for c in hand if c.slot not in keep_set], key=lambda c: (c.points, c.order))
+    if len(pairs) == 1:
+        # Keep pair + top 1-2 highest cards, discard 4-5 lowest singles
+        to_discard = singles[: min(4, len(singles))]
+        if not to_discard:
+            return None
+        kept_singles = [c for c in singles if c not in to_discard]
+        # Probability of hitting a second pair on kept singles or trips on the pair
+        succ = sum(deck.remaining_rank_count(c.rank) for c in kept_singles) + deck.remaining_rank_count(pairs[0])
+        p_hit = _prob_at_least(pool_n, succ, len(to_discard), 1)
+        pair_cards = [c for c in hand if c.rank == pairs[0]]
+        trips_score = score_hand(pair_cards + [Card(pairs[0], "R")], mods).score
+        # Approximate two-pair score using kept single
+        est_tp = score_hand(pair_cards + [kept_singles[-1], kept_singles[-1]], mods).score if kept_singles else trips_score
+        ev_score = p_hit * max(est_tp, trips_score)
+        return MovePlan(
+            action="discard",
+            slots=[c.slot for c in to_discard],
+            cards=to_discard,
+            expected_score=ev_score,
+            hand_name="弃牌搏双发/三条",
+            is_lethal=False,
+            reason=f"已有对{pairs[0]}，弃{len(to_discard)}张低牌，升级双发/三条概率{p_hit:.0%}，期望{ev_score:.0f}",
+            verified=True,
+        )
+    else:
+        # No pair at all: discard up to 5 lowest cards, always keeping at least 1 card
+        # (prevents ValueError: max() iterable argument is empty when len(hand) <= 5).
+        to_discard = singles[: min(5, max(0, len(singles) - 1))]
+        if len(to_discard) < 2:
+            return None
+        kept = [c for c in hand if c not in to_discard]
+        if not kept:
+            return None
+        succ = sum(deck.remaining_rank_count(c.rank) for c in kept)
+        p_hit = _prob_at_least(pool_n, succ, len(to_discard), 1)
+        top_kept = max(kept, key=lambda c: c.points)
+        est_pair = score_hand([top_kept, top_kept], mods).score
+        ev_score = p_hit * est_pair
+        return MovePlan(
+            action="discard",
+            slots=[c.slot for c in to_discard],
+            cards=to_discard,
+            expected_score=ev_score,
+            hand_name="弃牌搏成对",
+            is_lethal=False,
+            reason=f"无现成牌型，弃{len(to_discard)}张杂牌，成对概率{p_hit:.0%}，期望{ev_score:.0f}",
+            verified=True,
+        )
+
+
+def _evaluate_straight_discard(
+    hand: List[Card],
+    mods: ModifierState,
+    deck: DeckTracker,
+) -> Optional[MovePlan]:
+    """Evaluate discarding non-run cards to draw 1 card into a 5-card straight (连环)."""
+    if len(hand) < 5:
+        return None
+    rem = deck.remaining()
+    pool_n = len(rem)
+    if pool_n <= 0:
+        return None
+    # Map rank order (including A=1 for wheel straights A-2-3-4-5) to cards in hand
+    by_ord = {}
+    for c in hand:
+        by_ord.setdefault(c.order, []).append(c)
+        if c.rank == "A":
+            by_ord.setdefault(1, []).append(c)
+
+    best_plan: Optional[MovePlan] = None
+    best_ev = 0.0
+    for start in range(1, 11):
+        window = list(range(start, start + 5))
+        present = [o for o in window if o in by_ord]
+        missing = [o for o in window if o not in by_ord]
+        if len(missing) != 1:
+            continue
+        miss_ord = missing[0]
+        # Need remaining cards of the missing rank
+        ord_to_rank = {1: "A", 14: "A", 11: "J", 12: "Q", 13: "K"}
+        miss_rank = ord_to_rank.get(miss_ord, str(miss_ord))
+        # Also detect open-ended (4 consecutive present) for exact out count
+        keep_slots = set()
+        kept_cards: List[Card] = []
+        for o in present:
+            # Prefer card with matching suit if duplicates exist (bonus straight-flush chance)
+            cand = by_ord[o][0]
+            if cand.slot not in keep_slots:
+                keep_slots.add(cand.slot)
+                kept_cards.append(cand)
+        if len(kept_cards) != 4:
+            continue
+        discard_cards = [c for c in hand if c.slot not in keep_slots][:5]
+        draw_n = len(discard_cards)
+        if draw_n < 1:
+            continue
+        # Check all single-rank outs that complete any 5-straight with kept_cards
+        kept_ords = {c.order for c in kept_cards}
+        out_ranks = set()
+        for s2 in range(1, 11):
+            win2 = set(range(s2, s2 + 5))
+            k2 = {1 if (o == 14 and s2 == 1) else o for o in kept_ords}
+            if len(win2 & k2) == 4:
+                m_o = next(iter(win2 - k2))
+                out_ranks.add(ord_to_rank.get(m_o, str(m_o)))
+        succ = sum(deck.remaining_rank_count(r) for r in out_ranks)
+        p_hit = _prob_at_least(pool_n, succ, draw_n, 1)
+        if p_hit <= 0.0:
+            continue
+        est_cards = kept_cards + [Card(miss_rank, "R")]
+        ev_str = score_hand(est_cards, mods).score * p_hit
+        if ev_str > best_ev:
+            best_ev = ev_str
+            best_plan = MovePlan(
+                action="discard",
+                slots=[c.slot for c in discard_cards],
+                cards=discard_cards,
+                expected_score=ev_str,
+                hand_name="弃牌搏连环",
+                is_lethal=False,
+                reason=f"差{miss_rank}凑连环，弃{draw_n}张，池剩{succ}/{pool_n}，命中率{p_hit:.0%}，期望{ev_str:.0f}",
+                verified=True,
+            )
+    return best_plan
+
+
+def decide_move(
+    hand: List[Card],
+    mods: ModifierState,
+    current_score: int,
+    target_score: int,
+    plays_left: int,
+    discards_left: int,
+    deck: Optional[DeckTracker] = None,
+) -> MovePlan:
+    """Choose the optimal play or discard action to beat target_score in fewest plays."""
+    remaining_needed = max(0, target_score - current_score)
+    if deck is None:
+        deck = DeckTracker()
+    deck.mark_seen(hand)
+
+    play_cards, play_ev = best_play(hand, mods, remaining_needed)
+    if play_ev.score > remaining_needed:
+        return MovePlan(
+            action="play",
+            slots=[c.slot for c in play_cards],
+            cards=play_cards,
+            expected_score=float(play_ev.score),
+            hand_name=play_ev.hand_name,
+            is_lethal=True,
+            reason=f"直接斩杀：{play_ev.score} > 差额 {remaining_needed}（{play_ev.hand_name}）",
+            verified=play_ev.verified,
+        )
+
+    # Not lethal in one hand
+    if discards_left > 0 and plays_left >= 1:
+        candidates: List[MovePlan] = []
+        fp = _evaluate_flush_discard(hand, mods, deck)
+        if fp is not None:
+            candidates.append(fp)
+        sp = _evaluate_straight_discard(hand, mods, deck)
+        if sp is not None:
+            candidates.append(sp)
+        pp = _evaluate_pair_discard(hand, mods, deck)
+        if pp is not None:
+            candidates.append(pp)
+
+        # If we have a spare discard and current play is weak compared to remaining target per play
+        needed_per_play = remaining_needed / max(1, plays_left)
+        if candidates:
+            best_disc = max(candidates, key=lambda p: p.expected_score)
+            # Only discard when draw EV beats current play by meaningful margin,
+            # OR when current hand is garbage (散证 / well below needed_per_play)
+            if play_ev.hand_name == "散证" or (
+                play_ev.score < needed_per_play and best_disc.expected_score > play_ev.score * 1.15
+            ):
+                return best_disc
+
+    return MovePlan(
+        action="play",
+        slots=[c.slot for c in play_cards],
+        cards=play_cards,
+        expected_score=float(play_ev.score),
+        hand_name=play_ev.hand_name,
+        is_lethal=False,
+        reason=f"最高得分手：{play_ev.hand_name} = {play_ev.score}（差额 {remaining_needed}）",
+        verified=play_ev.verified,
+    )

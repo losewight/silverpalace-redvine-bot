@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.pyo
+*.tmp
+*.log
+*.jsonl
+*.png
+!templates/*.png
+run_state.json

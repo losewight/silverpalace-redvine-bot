@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import glob
+import json
+import os
+import py_compile
+import sys
+from collections import Counter
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from models import Card, ModifierState
+from scoring import score_hand
+from solver import DeckTracker, _evaluate_straight_discard, decide_move
+from state import RunState
+from vision import match_shop_catalog, parse_item_edition, parse_lager_upgrade
+
+
+def check_compile() -> None:
+    print("=== 1. Compile all Python modules ===")
+    for fp in sorted(glob.glob(os.path.join(SCRIPT_DIR, "*.py"))):
+        py_compile.compile(fp, doraise=True)
+    print("  [PASS] all modules compiled")
+
+
+def check_rules_and_state() -> None:
+    print("\n=== 2. ModifierRule Registry & RunState ===")
+    # 顺与从 (连环 x3) + 流淌之冠 (连环 +12)
+    m = ModifierState(owned_rules={"shun_yu_cong": 1, "liu_tang_crown": 1})
+    st_cards = [Card("10", "R"), Card("9", "S"), Card("8", "F"), Card("7", "M"), Card("6", "R")]
+    ev = score_hand(st_cards, m)
+    # base 40 + pts 40 = 80; cred = 4*3 + 12 = 24 -> 1920
+    assert ev.score == 80 * 24, ev
+
+    # 奇巧之冠 (+31 rumor per odd rank A,9,7,5,3)
+    m_odd = ModifierState(owned_rules={"qi_qiao_crown": 1})
+    ev_odd = score_hand([Card("A", "R"), Card("A", "S")], m_odd)
+    # base 30 + pts 22 + 2*31 = 114; cred 2 -> 228
+    assert ev_odd.score == 228, ev_odd
+
+    # 偶合之冠 (+4 cred per even rank 10,8,6,4,2)
+    m_even = ModifierState(owned_rules={"ou_he_crown": 1})
+    ev_even = score_hand([Card("10", "R"), Card("10", "S")], m_even)
+    # base 30 + pts 20 = 50; cred = 2 + 2*4 = 10 -> 500
+    assert ev_even.score == 500, ev_even
+
+    # 饱和集 (5 scoring cards +4 cred) & 二进之冠 (2 scoring cards +15 cred)
+    m_bh = ModifierState(owned_rules={"bao_he_ji": 1, "er_jin_crown": 1})
+    assert score_hand(st_cards, m_bh).cred_total == 8.0
+    assert score_hand([Card("10", "R"), Card("10", "S")], m_bh).cred_total == 17.0
+
+    # 公信之冠 (sum of hand levels * 2 -> cred)
+    m_gx = ModifierState(owned_rules={"gong_xin_crown": 1})
+    assert score_hand([Card("10", "R"), Card("10", "S")], m_gx).cred_total == 2.0 + 18.0
+
+    # 默契之冠 (+60 rumor on 双发 only)
+    m_tc = ModifierState(tacit_crown=True)
+    assert score_hand([Card("10", "R"), Card("10", "S"), Card("4", "F"), Card("4", "M")], m_tc).score == (40 + 60 + 28) * 2
+    assert score_hand([Card("10", "R"), Card("10", "S")], m_tc).score == 100
+
+    # RunState owned_items + owned_rules persistence
+    st = RunState(difficulty="L1-D7")
+    st.apply_purchase("顺与从", "insider", edition_rumor=50, price=8, desc="打出的传闻连环类型 x3可信度")
+    st2 = RunState.from_dict(st.to_dict())
+    assert st2.modifiers.owned_rules == {"shun_yu_cong": 1}
+    assert st2.modifiers.extra_rumor_flat == 50
+    assert len(st2.owned_items) == 1 and st2.owned_items[0]["name"] == "顺与从"
+    print("  [PASS] ModifierRule registry & RunState roundtrip")
+
+
+def check_straight_solver() -> None:
+    print("\n=== 3. Straight Discard Solver ===")
+    hand = [
+        Card("9", "R", slot=0),
+        Card("8", "S", slot=1),
+        Card("7", "F", slot=2),
+        Card("6", "M", slot=3),
+        Card("2", "R", slot=4),
+        Card("K", "S", slot=5),
+        Card("A", "F", slot=6),
+        Card("3", "M", slot=7),
+    ]
+    mods = ModifierState(owned_rules={"shun_yu_cong": 1, "liu_tang_crown": 1})
+    deck = DeckTracker()
+    deck.mark_seen(hand)
+    plan = _evaluate_straight_discard(hand, mods, deck)
+    assert plan is not None and plan.action == "discard" and plan.hand_name == "弃牌搏连环", plan
+    mv = decide_move(hand, mods, 0, 5000, plays_left=3, discards_left=3, deck=deck)
+    assert mv.action == "discard" and mv.hand_name == "弃牌搏连环", mv
+    print(f"  [PASS] straight draw plan: {plan.reason}")
+
+
+def check_catalog_cleanup() -> None:
+    print("\n=== 4. Shop Catalog & Description Cleanup ===")
+    cases = [
+        ("之冠", "", False),
+        ("拉格", "", False),
+        ("过花拉粕", "方等级， 20传闻+2可信", True),
+        ("衮父", "摧毁最多2张选定传闻", False),
+        ("偶数至上上～．《人丿亠廴宀", "计分时，打出的偶数传闻〈10、8、6、4、 2）将额外触发1次", False),
+        ("众之冠", "打出的传闻包含三方类型+12可信度", True),
+        ("顺与从", "打出的传闻连环类型 x3可信度", True),
+        ("同乐之冠", "打出的传闻同族类型 十10可信度", True),
+        ("流淌之冠", "打出的传闻连环类型 十12可信度", True),
+    ]
+    for raw, desc, exp_known in cases:
+        nm, known = match_shop_catalog(raw, desc)
+        assert known == exp_known, f"{raw!r}/{desc!r} -> ({nm!r}, {known}), expected known={exp_known}"
+        if raw == "衮父":
+            assert nm == "衰变", nm
+        if "偶数至上" in raw:
+            assert nm == "偶数至上", nm
+        if raw == "过花拉粕":
+            assert nm == "三花拉格", nm
+    assert parse_lager_upgrade("提升族中秘闻等级，+40传闻十5可信度") == ("同花顺", 40, 5)
+    assert parse_item_edition("怵悦：可信度×1．5 狂热：知情者上限+1")["insider_cap_bonus"] == 1
+    print("  [PASS] shop OCR noise cleanup & alias resolution")
+
+
+def replay_log_summary() -> None:
+    log_path = os.path.join(SCRIPT_DIR, "unattended_log.jsonl")
+    if not os.path.exists(log_path):
+        print("\n=== 5. Log Replay skipped (no unattended_log.jsonl) ===")
+        return
+    print("\n=== 5. Log Replay Summary ===")
+    rows = [json.loads(l) for l in open(log_path, encoding="utf-8") if l.strip()]
+    sc = [r for r in rows if r.get("event") == "score_check"]
+    exact = sum(1 for r in sc if abs(r.get("diff", 999)) <= 0.5)
+    over = sum(1 for r in sc if r.get("diff", 0) < -0.5)
+    under = sum(1 for r in sc if r.get("diff", 0) > 0.5)
+    print(f"  Total events: {len(rows)} | score_check={len(sc)} (exact={exact}, over={over}, under={under})")
+    unseen = [r for r in rows if r.get("event") == "unseen_shop_item"]
+    resolved = Counter()
+    for u in unseen:
+        nm, known = match_shop_catalog(u.get("name", ""), u.get("desc", ""))
+        if nm != u.get("name", "") or known:
+            resolved[(u.get("name", ""), nm, known)] += 1
+    print(f"  Historical unseen_shop_item rescued by new matcher: {sum(resolved.values())}/{len(unseen)}")
+    for (old, new, known), cnt in resolved.most_common(12):
+        print(f"    {old} -> {new} (known={known}) x{cnt}")
+
+
+if __name__ == "__main__":
+    check_compile()
+    check_rules_and_state()
+    check_straight_solver()
+    check_catalog_cleanup()
+    replay_log_summary()
+    print("\n=== ALL REPLAY & UNIT CHECKS PASSED ===")
