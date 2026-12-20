@@ -33,24 +33,24 @@ def test_scoring_equations() -> None:
         ("成对 10 无加成", [Card("10", "M"), Card("10", "S")], ModifierState(), 100),
         ("成对 2 无加成", [Card("2", "R"), Card("2", "S")], ModifierState(), 68),
         ("双发 QQ44 血亲+孪生", [Card("Q", "M"), Card("Q", "F"), Card("4", "M"), Card("4", "F")],
-         ModifierState(bloodline_crown=True, twin_crown=True), 354),
+         ModifierState(bloodline_crown=True, twin_crown=True), 236),
         ("同族 AKJ53 仅血亲", [Card("A", "M"), Card("K", "M"), Card("J", "M"), Card("5", "M"), Card("3", "M")],
          ModifierState(bloodline_crown=True), 894),
         ("成对 K 孪生无同谋", [Card("K", "R"), Card("K", "S")],
-         ModifierState(twin_crown=True), 300),
-        ("三条 7 孪生 (499.5->499)", [Card("7", "R"), Card("7", "S"), Card("7", "F")],
-         ModifierState(twin_crown=True), 499),
-        ("同族 AKJ97 血亲+孪生", [Card("A", "M"), Card("K", "M"), Card("J", "M"), Card("9", "M"), Card("7", "M")],
-         ModifierState(bloodline_crown=True, twin_crown=True), 1413),
+         ModifierState(twin_crown=True), 200),
+        ("三条 7 孪生+显式愉悦 (499.5->499)", [Card("7", "R"), Card("7", "S"), Card("7", "F")],
+         ModifierState(twin_crown=True, global_euphoria=True), 499),
+        ("同族 AKJ97 血亲+孪生+显式愉悦", [Card("A", "M"), Card("K", "M"), Card("J", "M"), Card("9", "M"), Card("7", "M")],
+         ModifierState(bloodline_crown=True, twin_crown=True, global_euphoria=True), 1413),
     ]
     m_pair2 = ModifierState(twin_crown=True)
     m_pair2.upgrade("成对", 15, 2)
-    cases.append(("成对2级 10 10 孪生", [Card("10", "M"), Card("10", "R")], m_pair2, 690))
+    cases.append(("成对2级 10 10 孪生", [Card("10", "M"), Card("10", "R")], m_pair2, 460))
 
-    m_tp2 = ModifierState(bloodline_crown=True, twin_crown=True, conspirator=True, insider_count=5)
+    m_tp2 = ModifierState(bloodline_crown=True, twin_crown=True, conspirator=True, insider_count=5, global_euphoria=True)
     m_tp2.upgrade("成对", 15, 2)
     m_tp2.upgrade("双发", 20, 2)
-    cases.append(("双发2级 10 10 9 9 孪生+同谋5", [Card("10", "S"), Card("10", "F"), Card("9", "R"), Card("9", "S")], m_tp2, 3108))
+    cases.append(("双发2级 10 10 9 9 孪生+同谋5+显式愉悦", [Card("10", "S"), Card("10", "F"), Card("9", "R"), Card("9", "S")], m_tp2, 3108))
 
     # New verified Difficulty II mechanics: 连环 40/4, 互斥集 (+60 rumor if >=2 distinct ranks), 狡猾 (+10 cred)
     cases.append(("连环 1级 J10987 无加成", [Card("J", "M"), Card("10", "R"), Card("9", "S"), Card("8", "S"), Card("7", "F")], ModifierState(), (40 + 44) * 4))
@@ -76,7 +76,7 @@ def test_scoring_equations() -> None:
 
 def test_solver_speed_and_rounds() -> None:
     print("\n=== 2. Solver Benchmark & Round 6 Check (s67.png) ===")
-    m_tp2 = ModifierState(bloodline_crown=True, twin_crown=True, conspirator=True, insider_count=5)
+    m_tp2 = ModifierState(bloodline_crown=True, twin_crown=True, conspirator=True, insider_count=5, global_euphoria=True)
     m_tp2.upgrade("成对", 15, 2)
     m_tp2.upgrade("双发", 20, 2)
     im = np.asarray(Image.open(os.path.join(SCRATCH_DIR, "s67.png")).convert("RGB"))

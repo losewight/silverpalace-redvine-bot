@@ -524,7 +524,7 @@ def play_current_round(
                         st.verified = True
                         append_event_log(log_path, {"event": "preview_calibrated", "hand_name": hname, "old": old, "new": [pv[0], pv[1]], "crown_affects": crown_affects})
                         try:
-                            ev = score_hand(plan.cards, state.modifiers)
+                            ev = score_hand(plan.cards, state.modifiers, discards_left=state.discards_left)
                             plan.expected_score = float(ev.score)
                         except Exception:
                             pass
@@ -569,6 +569,13 @@ def play_current_round(
 
         plays_before = int(state.plays_left)
         discards_before = int(state.discards_left)
+        ev_now = None
+        if plan.action == "play":
+            try:
+                ev_now = score_hand(plan.cards, state.modifiers, discards_left=discards_before)
+                state.modifiers.commit_play_growth(ev_now.hand_name, ev_now.scoring_cards)
+            except Exception:
+                ev_now = None
         state.mark_seen([c.key() for c in cards])
         if plan.action == "discard":
             state.discards_left = max(0, state.discards_left - 1)
@@ -599,7 +606,8 @@ def play_current_round(
         }
         if plan.action == "play":
             try:
-                ev_now = score_hand(plan.cards, state.modifiers)
+                if ev_now is None:
+                    ev_now = score_hand(plan.cards, state.modifiers, discards_left=discards_before)
                 hn = ev_now.hand_name
                 mm = state.modifiers
                 crown_aff = (

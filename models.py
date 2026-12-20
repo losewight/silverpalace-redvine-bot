@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 SUITS: Tuple[str, ...] = ("R", "S", "F", "M")
 SUIT_CN: Dict[str, str] = {
@@ -78,6 +78,8 @@ class ModifierState:
     extra_rumor_flat: int = 0
     extra_cred_flat: int = 0          # 例如 狡猾 词条带来的常驻 +10 可信度 (需首手出牌核验是否全局常驻!)
     owned_rules: Dict[str, int] = field(default_factory=dict)  # ModifierRule id -> stack count (e.g. shun_yu_cong: 1)
+    rule_stacks: Dict[str, int] = field(default_factory=dict)  # Growing insider counters (cred/rumor accumulated)
+    insider_slots: List[Dict[str, Any]] = field(default_factory=list)  # Ordered insider slots for Balatro-order eval
     hand_levels: Dict[str, HandTypeStats] = field(default_factory=lambda: {
         "散证": HandTypeStats("散证", 10, 1, 1, verified=True),
         "成对": HandTypeStats("成对", 30, 2, 1, verified=True),
@@ -98,6 +100,19 @@ class ModifierState:
         st.base_rumor += rumor_delta
         st.base_cred += cred_delta
         st.level += 1
+
+    def commit_play_growth(self, hand_name: str, scoring_cards: List[Card]) -> None:
+        """Persist permanent growth for scaling insiders after a real play executes."""
+        rules = self.owned_rules or {}
+        if rules.get("shuang_she_crown", 0) > 0 and hand_name in ("成对", "双发", "三条", "三二互证", "四条"):
+            inc = 8 * int(rules["shuang_she_crown"])
+            self.rule_stacks["shuang_she_crown"] = int(self.rule_stacks.get("shuang_she_crown", 0)) + inc
+        if rules.get("jie_lv_crown", 0) > 0 and hand_name in ("连环", "同花顺"):
+            inc = 15 * int(rules["jie_lv_crown"])
+            self.rule_stacks["jie_lv_crown"] = int(self.rule_stacks.get("jie_lv_crown", 0)) + inc
+        if rules.get("bao_he_ji", 0) > 0 and len(scoring_cards) == 5:
+            inc = 4 * int(rules["bao_he_ji"])
+            self.rule_stacks["bao_he_ji"] = int(self.rule_stacks.get("bao_he_ji", 0)) + inc
 
 
 @dataclass

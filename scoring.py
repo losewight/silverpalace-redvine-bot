@@ -35,8 +35,30 @@ ITEM_TO_RULE: Dict[str, str] = {
     "二进之冠": "er_jin_crown",       # 仅2张参与计分 +15 可信度
     "公信之冠": "gong_xin_crown",     # 牌型等级总和 ×2 加至可信度
     "双子之冠": "shuang_zi_crown",    # 成对类型 +8 可信度（16:05 实测 + cards.json 验证）
-    "穷途之冠": "qiong_tu_crown",     # 剩余弃牌>=2 时 +15 可信度（标记规则，供 solver 保留弃牌）
+    "双射之冠": "shuang_she_crown",   # 成对类型永久成长 +8 可信度（日志 19:24..19:28 实测）
+    "节律之冠": "jie_lv_crown",       # 连环类型永久成长 +15 传闻
+    "穷途之冠": "qiong_tu_crown",     # 剩余弃牌>=2 时 +15 可信度（日志 19:57..19:58 实测）
 }
+
+# Rules that trigger during card scoring (Phase 2), BEFORE insider slot phase (Phase 3, incl. 愉悦 x1.5).
+CARD_PHASE_RULES = frozenset({
+    "ji_shu_zhi_shang",
+    "ou_shu_zhi_shang",
+    "an_ke",
+    "chu_jun_crown",
+    "shou_xiu",
+    "jia_mian",
+    "qi_qiao_crown",
+    "ou_he_crown",
+    "shuang_xue_crown",
+    "chang_feng_crown",
+    "xue_qiang_crown",
+    "jin_yue_crown",
+})
+
+_PAIR_HANDS = frozenset({"成对", "双发", "三条", "三二互证", "四条"})
+_FLUSH_HANDS = frozenset({"同族", "同花顺"})
+_STRAIGHT_HANDS = frozenset({"连环", "同花顺"})
 
 # Each rule receives (hand_name, scoring_cards, mods, count) and returns (rumor_add, cred_add, cred_mult).
 RuleFn = Callable[[str, List[Card], ModifierState, int], Tuple[int, float, float]]
@@ -128,7 +150,24 @@ def _rule_chang_feng(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> 
 
 
 def _rule_bao_he(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
-    return (0, 4.0 * cnt, 1.0) if len(sc) == 5 else (0, 0.0, 1.0)
+    # Permanent growing insider: +4 cred per 5-card scoring play (triggers before scoring the hand).
+    stack = int(mods.rule_stacks.get("bao_he_ji", 0))
+    cur = stack + (4 * cnt if len(sc) == 5 else 0)
+    return (0, float(cur), 1.0)
+
+
+def _rule_shuang_she(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    # Permanent growing insider (verified live 19:24..19:28): +8 cred per pair-type hand, always applied.
+    stack = int(mods.rule_stacks.get("shuang_she_crown", 0))
+    cur = stack + (8 * cnt if hn in _PAIR_HANDS else 0)
+    return (0, float(cur), 1.0)
+
+
+def _rule_jie_lv(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    # Permanent growing insider: +15 rumor per straight-type hand, always applied.
+    stack = int(mods.rule_stacks.get("jie_lv_crown", 0))
+    cur = stack + (15 * cnt if hn in _STRAIGHT_HANDS else 0)
+    return (cur, 0.0, 1.0)
 
 
 def _rule_er_jin(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
@@ -169,6 +208,8 @@ MODIFIER_RULES: Dict[str, RuleFn] = {
     "er_jin_crown": _rule_er_jin,
     "gong_xin_crown": _rule_gong_xin,
     "shuang_zi_crown": _rule_shuang_zi,
+    "shuang_she_crown": _rule_shuang_she,
+    "jie_lv_crown": _rule_jie_lv,
 }
 
 
@@ -236,52 +277,152 @@ def classify_hand(cards: List[Card]) -> Tuple[str, List[Card]]:
     return "散证", [high]
 
 
-def score_hand(cards: List[Card], mods: ModifierState) -> HandEval:
+def _eval_growing_slot_delta(rid: str, hn: str, sc: List[Card], mods: ModifierState, seen_growth: Dict[str, int]) -> Tuple[int, float, float]:
+    """Evaluate a single copy of a growing rule inside slot-order scoring without double-counting stack."""
+    if rid == "bao_he_ji":
+        first = seen_growth.get(rid, 0) == 0
+        seen_growth[rid] = seen_growth.get(rid, 0) + 1
+        base = int(mods.rule_stacks.get(rid, 0)) if first else 0
+        return (0, float(base + (4 if len(sc) == 5 else 0)), 1.0)
+    if rid == "shuang_she_crown":
+        first = seen_growth.get(rid, 0) == 0
+        seen_growth[rid] = seen_growth.get(rid, 0) + 1
+        base = int(mods.rule_stacks.get(rid, 0)) if first else 0
+        return (0, float(base + (8 if hn in _PAIR_HANDS else 0)), 1.0)
+    if rid == "jie_lv_crown":
+        first = seen_growth.get(rid, 0) == 0
+        seen_growth[rid] = seen_growth.get(rid, 0) + 1
+        base = int(mods.rule_stacks.get(rid, 0)) if first else 0
+        return (base + (15 if hn in _STRAIGHT_HANDS else 0), 0.0, 1.0)
+    fn = MODIFIER_RULES.get(rid)
+    if fn is None:
+        return (0, 0.0, 1.0)
+    return fn(hn, sc, mods, 1)
+
+
+def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None = None) -> HandEval:
     hand_name, scoring_cards = classify_hand(cards)
     st = mods.hand_levels[hand_name]
 
-    rumor_bonus = mods.extra_rumor_flat
-    has_flush_type = hand_name in ("同族", "同花顺")
-    has_pair_type = hand_name in ("成对", "双发", "三条", "三二互证", "四条")
-    has_straight_type = hand_name in ("连环", "同花顺")
-
-    if mods.bloodline_crown and has_flush_type:
-        rumor_bonus += 60
-    if mods.twin_crown and has_pair_type:
-        rumor_bonus += 50
-    if mods.tacit_crown and hand_name == "双发":
-        rumor_bonus += 60
-    if mods.inherit_crown and has_straight_type:
-        rumor_bonus += 60
-    if mods.mutual_exclusion and len(scoring_cards) >= 2 and len({c.rank for c in scoring_cards}) == len(scoring_cards):
-        rumor_bonus += 60
-
-    rule_rumor = 0
-    rule_cred_add = 0.0
-    rule_cred_mult = 1.0
-    for rid, cnt in (mods.owned_rules or {}).items():
-        if cnt <= 0:
-            continue
-        fn = MODIFIER_RULES.get(rid)
-        if fn is None:
-            continue
-        dr, dc, cm = fn(hand_name, scoring_cards, mods, cnt)
-        rule_rumor += dr
-        rule_cred_add += dc
-        rule_cred_mult *= cm
+    has_flush_type = hand_name in _FLUSH_HANDS
+    has_pair_type = hand_name in _PAIR_HANDS
+    has_straight_type = hand_name in _STRAIGHT_HANDS
+    qiong_tu_active = (discards_left is not None and discards_left >= 2)
+    distinct_scoring = len(scoring_cards) >= 2 and len({c.rank for c in scoring_cards}) == len(scoring_cards)
 
     card_pts = sum(c.points for c in scoring_cards)
-    rumor_total = st.base_rumor + card_pts + rumor_bonus + rule_rumor
+    slots = mods.insider_slots or []
+    if slots:
+        # Exact Balatro-style 3-phase ordering (verified live 2026-12-20 19:32..19:39):
+        # Phase 1: Base hand -> Phase 2: Scoring cards + CARD_PHASE_RULES -> Phase 3: Insider slots L->R.
+        rumor_total = st.base_rumor + card_pts
+        cred = float(st.base_cred)
+        card_cred_mult = 1.0
+        for slot in slots:
+            rid = slot.get("rule")
+            if rid in CARD_PHASE_RULES:
+                fn = MODIFIER_RULES.get(rid)
+                if fn is not None:
+                    dr, dc, cm = fn(hand_name, scoring_cards, mods, 1)
+                    rumor_total += dr
+                    cred += dc
+                    card_cred_mult *= cm
+        cred *= card_cred_mult
 
-    # Conservative ordering: multiply base_cred before flat insider cred additions (prevents overestimating lethals)
-    cred = float(st.base_cred) * rule_cred_mult
-    if mods.global_euphoria:
-        # Only when an item is confirmed to grant a true global 愉悦 ×1.5 (孪生之冠 does NOT).
-        cred *= 1.5
-    cred += rule_cred_add
-    if mods.conspirator:
-        cred += 3 * mods.insider_count
-    cred += mods.extra_cred_flat
+        seen_growth: Dict[str, int] = {}
+        flag_applied = set()
+        for slot in slots:
+            nm = slot.get("name", "")
+            rid = slot.get("rule")
+            if nm == "血亲之冠" and mods.bloodline_crown and has_flush_type and nm not in flag_applied:
+                rumor_total += 60
+                flag_applied.add(nm)
+            elif nm == "孪生之冠" and mods.twin_crown and has_pair_type and nm not in flag_applied:
+                rumor_total += 50
+                flag_applied.add(nm)
+            elif nm == "默契之冠" and mods.tacit_crown and hand_name == "双发" and nm not in flag_applied:
+                rumor_total += 60
+                flag_applied.add(nm)
+            elif nm == "承继之冠" and mods.inherit_crown and has_straight_type and nm not in flag_applied:
+                rumor_total += 60
+                flag_applied.add(nm)
+            elif nm == "互斥集" and mods.mutual_exclusion and distinct_scoring and nm not in flag_applied:
+                rumor_total += 60
+                flag_applied.add(nm)
+            elif nm == "同谋" and mods.conspirator:
+                cred += 3 * mods.insider_count
+                flag_applied.add(nm)
+            elif rid == "qiong_tu_crown":
+                if qiong_tu_active:
+                    cred += 15.0
+            elif rid and rid not in CARD_PHASE_RULES:
+                dr, dc, cm = _eval_growing_slot_delta(rid, hand_name, scoring_cards, mods, seen_growth)
+                rumor_total += dr
+                cred += dc
+                if cm != 1.0:
+                    cred *= cm
+            # Slot edition applies immediately after that slot's own trigger.
+            rumor_total += int(slot.get("edition_rumor", 0) or 0)
+            cred += float(slot.get("edition_cred", 0) or 0)
+            if slot.get("edition_euphoria"):
+                cred *= 1.5
+        # Pick up any crown flags inferred dynamically after slot capture (e.g. crown_bonus_inferred).
+        if mods.bloodline_crown and has_flush_type and "血亲之冠" not in flag_applied:
+            rumor_total += 60
+        if mods.twin_crown and has_pair_type and "孪生之冠" not in flag_applied:
+            rumor_total += 50
+        if mods.tacit_crown and hand_name == "双发" and "默契之冠" not in flag_applied:
+            rumor_total += 60
+        if mods.inherit_crown and has_straight_type and "承继之冠" not in flag_applied:
+            rumor_total += 60
+        if mods.mutual_exclusion and distinct_scoring and "互斥集" not in flag_applied:
+            rumor_total += 60
+        if mods.conspirator and "同谋" not in flag_applied:
+            cred += 3 * mods.insider_count
+        if mods.global_euphoria:
+            cred *= 1.5
+    else:
+        rumor_bonus = mods.extra_rumor_flat
+        if mods.bloodline_crown and has_flush_type:
+            rumor_bonus += 60
+        if mods.twin_crown and has_pair_type:
+            rumor_bonus += 50
+        if mods.tacit_crown and hand_name == "双发":
+            rumor_bonus += 60
+        if mods.inherit_crown and has_straight_type:
+            rumor_bonus += 60
+        if mods.mutual_exclusion and distinct_scoring:
+            rumor_bonus += 60
+
+        rule_rumor = 0
+        rule_cred_add = 0.0
+        rule_cred_mult = 1.0
+        for rid, cnt in (mods.owned_rules or {}).items():
+            if cnt <= 0:
+                continue
+            if rid == "qiong_tu_crown":
+                if qiong_tu_active:
+                    rule_cred_add += 15.0 * cnt
+                continue
+            fn = MODIFIER_RULES.get(rid)
+            if fn is None:
+                continue
+            dr, dc, cm = fn(hand_name, scoring_cards, mods, cnt)
+            rule_rumor += dr
+            rule_cred_add += dc
+            rule_cred_mult *= cm
+
+        rumor_total = st.base_rumor + card_pts + rumor_bonus + rule_rumor
+
+        # Conservative ordering: multiply base_cred before flat insider cred additions (prevents overestimating lethals)
+        cred = float(st.base_cred) * rule_cred_mult
+        if mods.global_euphoria:
+            # Only when an item is confirmed to grant a true global 愉悦 ×1.5 (孪生之冠 does NOT).
+            cred *= 1.5
+        cred += rule_cred_add
+        if mods.conspirator:
+            cred += 3 * mods.insider_count
+        cred += mods.extra_cred_flat
 
     # Truncate toward zero (499.5 -> 499 verified in Round 4)
     score = int(rumor_total * cred + 1e-9)

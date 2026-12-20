@@ -71,11 +71,14 @@ class RunState:
         desc: str = "",
     ) -> None:
         m = self.modifiers
-        if kind == "insider":
+        if kind == "insider" or name == "白银生长":
+            # 白银生长 occupies an insider slot and carries editions (恐惧/愉悦/狂热); verified live 19:32 & 19:51.
             if insider_cap_bonus:
                 m.insider_cap = min(10, m.insider_cap + insider_cap_bonus)
             m.insider_count = min(m.insider_cap, m.insider_count + 1)
-            if name == "血亲之冠":
+            if name == "白银生长":
+                m.silver_growth += 1
+            elif name == "血亲之冠":
                 m.bloodline_crown = True
             elif name == "孪生之冠":
                 # Verified live 2026-12-20: +50 rumor on pair-type hands applies, but the 愉悦
@@ -98,9 +101,16 @@ class RunState:
                 m.extra_rumor_flat += edition_rumor
             if edition_euphoria:
                 m.euphoria_count += 1
+            m.insider_slots.append({
+                "name": name,
+                "rule": rid,
+                "edition_rumor": int(edition_rumor or 0),
+                "edition_cred": int(edition_cred or 0),
+                "edition_euphoria": bool(edition_euphoria),
+            })
             self.owned_items.append({
                 "name": name,
-                "kind": kind,
+                "kind": "insider",
                 "price": price,
                 "rule": rid,
                 "edition_cred": edition_cred,
@@ -113,9 +123,6 @@ class RunState:
             hname, dr, dc = upgrade
             if hname in m.hand_levels:
                 m.upgrade(hname, dr, dc)
-        elif name == "白银生长":
-            m.silver_growth += 1
-            self.owned_items.append({"name": name, "kind": kind, "price": price, "desc": desc[:120] if desc else ""})
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -153,6 +160,8 @@ class RunState:
             extra_rumor_flat=int(md.get("extra_rumor_flat", 0)),
             extra_cred_flat=int(md.get("extra_cred_flat", 0)),
             owned_rules={str(k): int(v) for k, v in (md.get("owned_rules") or {}).items()},
+            rule_stacks={str(k): int(v) for k, v in (md.get("rule_stacks") or {}).items()},
+            insider_slots=[dict(x) for x in (md.get("insider_slots") or []) if isinstance(x, dict)],
             hand_levels=hand_levels,
         )
         return cls(

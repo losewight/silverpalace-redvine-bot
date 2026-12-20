@@ -87,7 +87,7 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "二进之冠": {"kind": "insider", "priority": 62,  "auto": True},  # 仅2张计分时 +15 可信度
     "五月拉格": {"kind": "lager",   "priority": 60,  "auto": True, "upgrade": ("连环", 30, 3)},
     "五目拉":   {"kind": "lager",   "priority": 60,  "auto": True, "upgrade": ("连环", 30, 3)},
-    "白银生长": {"kind": "economy", "priority": 60,  "auto": True},
+    "白银生长": {"kind": "insider", "priority": 60, "auto": True},
     "承继之冠": {"kind": "insider", "priority": 60,  "auto": True},
     "霜雪之冠": {"kind": "insider", "priority": 58,  "auto": True},  # 雪花花色 +3 可信度
     "长风之冠": {"kind": "insider", "priority": 58,  "auto": True},  # 羽毛花色 +3 可信度

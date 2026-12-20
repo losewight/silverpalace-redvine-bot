@@ -275,10 +275,156 @@ def replay_log_summary() -> None:
         print(f"    {old} -> {new} (known={known}) x{cnt}")
 
 
+def check_v5_optimizations() -> None:
+    print("\n=== 6. v5 Algorithm Optimizations (P0/P1/P2) ===")
+    import random
+    import time
+    from models import RANKS, SUITS
+    from scoring import score_hand
+    from solver import (
+        DeckTracker,
+        _FastHandScorer,
+        _card_to_cid,
+        _evaluate_flush_discard,
+        _evaluate_straight_discard,
+        best_play,
+        decide_move,
+    )
+
+    # 6a. 白银生长 keeps editions & occupies an insider slot; 愉悦 x1.5 applies in exact slot order (live 19:32..19:39)
+    st_eu = RunState()
+    st_eu.apply_purchase("白银生长", "insider", edition_euphoria=True, price=11, desc="回合结束时获得4则秘密线索。 愉悦:可信度x1.5")
+    st_eu.apply_purchase("同谋", "insider", price=6)
+    st_eu.apply_purchase("镜中之冠", "insider", price=5)
+    st_eu.apply_purchase("血蔷之冠", "insider", price=5)
+    st_eu.apply_purchase("霜雪之冠", "insider", price=5)
+    assert st_eu.modifiers.insider_count == 5 and st_eu.modifiers.silver_growth == 1
+    assert st_eu.modifiers.euphoria_count == 1
+    # Phase 1+2: 成对 base(2)+2*3(血蔷)=8 -> wait construct exact 19:36:05 case (base+suit=13, 同谋=15 -> 13*1.5+15=34.5)
+    st_eu.modifiers.hand_levels["成对"].base_cred = 10
+    ev_eu = score_hand([Card("10", "R"), Card("10", "S")], st_eu.modifiers)
+    # base 10 + 3(R) + 3(S) = 16 -> 16*1.5 + 15(同谋) = 39.0
+    assert ev_eu.cred_total == 39.0, ev_eu
+    # 白银生长 with 恐惧 (+50 rumor) passed with legacy kind="economy" must STILL keep edition_rumor and insider slot!
+    st_sg = RunState()
+    st_sg.apply_purchase("白银生长", "economy", edition_rumor=50, price=8)
+    assert st_sg.modifiers.silver_growth == 1 and st_sg.modifiers.extra_rumor_flat == 50
+    assert st_sg.modifiers.insider_count == 1 and len(st_sg.modifiers.insider_slots) == 1
+    assert st_sg.owned_items[0]["kind"] == "insider"
+
+    # 6b. 穷途之冠 exact live replay (2026-12-20 19:57:59 d=2 -> 15096, 19:58:18 d=1 -> 10620)
+    st_qt = RunState()
+    st_qt.apply_purchase("穷途之冠", "insider", edition_rumor=50)
+    st_qt.modifiers.hand_levels["同族"].base_rumor = 210
+    st_qt.modifiers.hand_levels["同族"].base_cred = 36
+    fl_d2 = [Card("Q", "S"), Card("J", "S"), Card("7", "S"), Card("5", "S"), Card("4", "S")]
+    ev_d2 = score_hand(fl_d2, st_qt.modifiers, discards_left=2)
+    assert ev_d2.score == 15096, ev_d2
+    fl_d1 = [Card("J", "R"), Card("9", "R"), Card("7", "R"), Card("5", "R"), Card("4", "R")]
+    ev_d1 = score_hand(fl_d1, st_qt.modifiers, discards_left=1)
+    assert ev_d1.score == 10620, ev_d1
+    # At discards_left=2 with plays_left=3 and a weak pair, cliff penalty must deter burning the last safe discard!
+    qt_hand = [
+        Card("2", "M", slot=0), Card("2", "S", slot=1), Card("3", "S", slot=2), Card("5", "F", slot=3),
+        Card("K", "S", slot=4), Card("7", "R", slot=5), Card("9", "F", slot=6), Card("4", "R", slot=7),
+    ]
+    st_qt.modifiers.hand_levels["成对"].base_rumor = 100
+    st_qt.modifiers.hand_levels["成对"].base_cred = 20
+    mv_qt = decide_move(qt_hand, st_qt.modifiers, current_score=15096, target_score=37500, plays_left=3, discards_left=2, deck=DeckTracker())
+    assert mv_qt.action == "play", mv_qt
+
+    # 6c. 双射之冠 / 节律之冠 / 饱和集 permanent growth
+    st_gr = RunState()
+    st_gr.apply_purchase("双射之冠", "insider")
+    st_gr.apply_purchase("节律之冠", "insider")
+    st_gr.apply_purchase("饱和集", "insider")
+    for i in range(1, 4):
+        ev_p = score_hand([Card("7", "R"), Card("7", "S")], st_gr.modifiers)
+        assert ev_p.cred_total == 2.0 + 8 * i, (i, ev_p)
+        st_gr.modifiers.commit_play_growth(ev_p.hand_name, ev_p.scoring_cards)
+    # After 3 pair plays, non-pair straight still gets +24 cred from 双射之冠 + 15 rumor from 节律之冠 + 4 cred from 饱和集!
+    st_cards = [Card("8", "R"), Card("7", "S"), Card("6", "F"), Card("5", "M"), Card("4", "R")]
+    ev_st = score_hand(st_cards, st_gr.modifiers)
+    assert ev_st.rumor_total == 40 + 30 + 15 and ev_st.cred_total == 4.0 + 24.0 + 4.0, ev_st
+    st_gr.modifiers.commit_play_growth(ev_st.hand_name, ev_st.scoring_cards)
+    # Subsequent 散证 retains +24 cred (双射), +15 rumor (节律), +4 cred (饱和集)
+    ev_hi = score_hand([Card("A", "R")], st_gr.modifiers)
+    assert ev_hi.rumor_total == 10 + 11 + 15 and ev_hi.cred_total == 1.0 + 24.0 + 4.0, ev_hi
+
+    # 6d. _FastHandScorer exact parity fuzz (200 deterministic random hands) & latency
+    all_cards = [Card(r, s) for r in RANKS for s in SUITS]
+    pool_items = ["血亲之冠", "孪生之冠", "默契之冠", "承继之冠", "同谋", "互斥集",
+                  "亲与爱", "顺与从", "加冕", "奇数至上", "偶数至上", "首秀", "安可",
+                  "奇巧之冠", "偶合之冠", "血蔷之冠", "金月之冠", "饱和集", "二进之冠",
+                  "公信之冠", "双子之冠", "双射之冠", "节律之冠", "穷途之冠", "白银生长"]
+    rng = random.Random(777)
+    for _ in range(200):
+        st_f = RunState()
+        mf = st_f.modifiers
+        for hn in mf.hand_levels:
+            if rng.random() < 0.35:
+                mf.upgrade(hn, rng.randint(10, 40), rng.randint(2, 5))
+        for _k in range(rng.randint(0, 5)):
+            st_f.apply_purchase(rng.choice(pool_items), "insider",
+                                edition_cred=(10 if rng.random() < 0.2 else 0),
+                                edition_rumor=(50 if rng.random() < 0.2 else 0),
+                                edition_euphoria=(rng.random() < 0.25))
+        if rng.random() < 0.4:
+            mf.insider_slots = []
+        dl = rng.choice([None, 0, 1, 2, 3])
+        hand = [Card(c.rank, c.suit, slot=i) for i, c in enumerate(rng.sample(all_cards, rng.randint(1, 8)))]
+        fast_v = _FastHandScorer(mf, discards_left=dl).best_score([_card_to_cid(c) for c in hand])
+        _, slow_ev = best_play(hand, mf, remaining_needed=10**9, discards_left=dl)
+        assert fast_v == slow_ev.score, (fast_v, slow_ev.score, mf.insider_slots, hand)
+
+    # 6e. Straight heuristic picks suit-matched duplicate (8R over 8S) for straight-flush upside
+    dup_hand = [
+        Card("8", "S", slot=0), Card("8", "R", slot=1), Card("7", "R", slot=2), Card("6", "R", slot=3),
+        Card("5", "R", slot=4), Card("2", "F", slot=5), Card("3", "M", slot=6), Card("K", "F", slot=7),
+    ]
+    dt_d = DeckTracker()
+    dt_d.mark_seen(dup_hand)
+    sp = _evaluate_straight_discard(dup_hand, ModifierState(), dt_d)
+    assert sp is not None and any(c.rank == "8" and c.suit == "S" for c in sp.cards) and not any(c.rank == "8" and c.suit == "R" for c in sp.cards), sp
+
+    # 6f. Flush heuristic doesn't break parity rules artificially (odd bonus > 0 even when avg_pt <= 8.5)
+    fl_hand = [
+        Card("A", "R", slot=0), Card("K", "R", slot=1), Card("Q", "R", slot=2), Card("J", "R", slot=3),
+        Card("2", "S", slot=4), Card("3", "F", slot=5), Card("4", "M", slot=6), Card("5", "S", slot=7),
+    ]
+    dt_fl = DeckTracker()
+    dt_fl.mark_seen(fl_hand)
+    fp_odd = _evaluate_flush_discard(fl_hand, ModifierState(owned_rules={"qi_qiao_crown": 1}), dt_fl)
+    fp_base = _evaluate_flush_discard(fl_hand, ModifierState(), dt_fl)
+    assert fp_odd is not None and fp_base is not None and fp_odd.expected_score > fp_base.expected_score, (fp_odd, fp_base)
+
+    # 6g. Free kicker cycling attaches dead trash cards without changing score or breaking flush/pair
+    kick_hand = [
+        Card("10", "R", slot=0), Card("10", "S", slot=1), Card("2", "F", slot=2),
+        Card("4", "M", slot=3), Card("6", "F", slot=4), Card("A", "S", slot=5),
+        Card("K", "S", slot=6), Card("Q", "S", slot=7),  # 4 spades? no 10S, AS, KS, QS = 4 S -> protected!
+    ]
+    m_k = ModifierState()
+    m_k.upgrade("成对", 45, 6)
+    mv_k = decide_move(kick_hand, m_k, current_score=0, target_score=10000, plays_left=3, discards_left=0, deck=DeckTracker())
+    assert mv_k.action == "play" and mv_k.hand_name == "成对"
+    assert mv_k.expected_score == score_hand([kick_hand[0], kick_hand[1]], m_k).score
+    assert {0, 1}.issubset(set(mv_k.slots)) and not ({5, 6, 7} & set(mv_k.slots)), mv_k
+    assert "附带滤牌" in mv_k.reason, mv_k
+
+    # 6h. Latency check (128 samples < 25ms)
+    t0 = time.perf_counter()
+    decide_move(dup_hand, ModifierState(owned_rules={"shun_yu_cong": 1}), 0, 5000, 3, 3, DeckTracker())
+    mc_ms = (time.perf_counter() - t0) * 1000
+    assert mc_ms < 25.0, f"Optimized MC too slow: {mc_ms:.1f} ms"
+    print(f"  [PASS] 白银生长/愉悦槽位/穷途之冠悬崖/成长型知情者/200组fast-eval零误差/启发式修复/免费滤牌 | MC={mc_ms:.1f}ms")
+
+
 if __name__ == "__main__":
     check_compile()
     check_rules_and_state()
     check_straight_solver()
     check_catalog_cleanup()
     replay_log_summary()
+    check_v5_optimizations()
     print("\n=== ALL REPLAY & UNIT CHECKS PASSED ===")
