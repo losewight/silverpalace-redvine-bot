@@ -17,7 +17,7 @@ ITEM_TO_RULE: Dict[str, str] = {
     "奇数至上": "ji_shu_zhi_shang",   # 奇数牌额外触发 1 次（联动重触发 Phase 2 单牌效果）
     "偶数至上": "ou_shu_zhi_shang",   # 偶数牌额外触发 1 次（联动重触发 Phase 2 单牌效果）
     "众者之冠": "zhong_zhe_crown",    # 三条 +12 可信度
-    "镜中之冠": "jing_zhong_crown",   # 双发 +10 可信度
+    "镜中之冠": "jing_zhong_crown",   # 双发/三二互证 +10 可信度
     "同乐之冠": "tong_le_crown",      # 同族 +10 可信度
     "流淌之冠": "liu_tang_crown",     # 连环 +12 可信度
     "三位之冠": "san_wei_crown",      # 三条/三二互证 +80 传闻
@@ -57,6 +57,7 @@ CARD_PHASE_RULES = frozenset({
 })
 
 _PAIR_HANDS = frozenset({"成对", "双发", "三条", "三二互证", "四条"})
+_TWO_PAIR_HANDS = frozenset({"双发", "三二互证"})  # 实测 6034/6045/6055/7413(镜中之冠) 与 6614(默契之冠)
 _FLUSH_HANDS = frozenset({"同族", "同花顺"})
 _STRAIGHT_HANDS = frozenset({"连环", "同花顺"})
 
@@ -122,7 +123,7 @@ def _rule_zhong_zhe(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> T
 
 
 def _rule_jing_zhong(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
-    return (0, 10.0 * cnt, 1.0) if hn == "双发" else (0, 0.0, 1.0)
+    return (0, 10.0 * cnt, 1.0) if hn in _TWO_PAIR_HANDS else (0, 0.0, 1.0)
 
 
 def _rule_tong_le(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
@@ -352,6 +353,7 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
 
     has_flush_type = hand_name in _FLUSH_HANDS
     has_pair_type = hand_name in _PAIR_HANDS
+    has_two_pair_type = hand_name in _TWO_PAIR_HANDS
     has_straight_type = hand_name in _STRAIGHT_HANDS
     qiong_tu_active = (discards_left is not None and discards_left >= 2)
     distinct_scoring = len(scoring_cards) >= 2 and len({c.rank for c in scoring_cards}) == len(scoring_cards)
@@ -380,7 +382,7 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
             elif nm == "孪生之冠" and mods.twin_crown and has_pair_type and nm not in flag_applied:
                 rumor_total += 50
                 flag_applied.add(nm)
-            elif nm == "默契之冠" and mods.tacit_crown and hand_name == "双发" and nm not in flag_applied:
+            elif nm == "默契之冠" and mods.tacit_crown and has_two_pair_type and nm not in flag_applied:
                 rumor_total += 60
                 flag_applied.add(nm)
             elif nm == "承继之冠" and mods.inherit_crown and has_straight_type and nm not in flag_applied:
@@ -411,7 +413,7 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
             rumor_total += 60
         if mods.twin_crown and has_pair_type and "孪生之冠" not in flag_applied:
             rumor_total += 50
-        if mods.tacit_crown and hand_name == "双发" and "默契之冠" not in flag_applied:
+        if mods.tacit_crown and has_two_pair_type and "默契之冠" not in flag_applied:
             rumor_total += 60
         if mods.inherit_crown and has_straight_type and "承继之冠" not in flag_applied:
             rumor_total += 60
@@ -427,7 +429,7 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
             rumor_bonus += 60
         if mods.twin_crown and has_pair_type:
             rumor_bonus += 50
-        if mods.tacit_crown and hand_name == "双发":
+        if mods.tacit_crown and has_two_pair_type:
             rumor_bonus += 60
         if mods.inherit_crown and has_straight_type:
             rumor_bonus += 60

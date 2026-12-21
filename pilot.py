@@ -431,7 +431,7 @@ def play_current_round(
                         if delta_r == 50 and hname_c in ("成对", "双发", "三条", "三二互证", "四条") and not mm_i.twin_crown:
                             mm_i.twin_crown = True
                             inferred = "twin_crown"
-                        elif delta_r == 60 and hname_c == "双发" and not mm_i.tacit_crown:
+                        elif delta_r == 60 and hname_c in ("双发", "三二互证") and not mm_i.tacit_crown:
                             mm_i.tacit_crown = True
                             inferred = "tacit_crown"
                         elif delta_r == 60 and hname_c in ("同族", "同花顺") and not mm_i.bloodline_crown:
@@ -534,7 +534,7 @@ def play_current_round(
                     crown_affects = (
                         (mm.bloodline_crown and hname in ("同族", "同花顺"))
                         or (mm.twin_crown and hname in ("成对", "双发", "三条", "三二互证", "四条"))
-                        or (mm.tacit_crown and hname == "双发")
+                        or (mm.tacit_crown and hname in ("双发", "三二互证"))
                         or (mm.inherit_crown and hname in ("连环", "同花顺"))
                         or (mm.mutual_exclusion and hname in ("连环", "同族", "同花顺", "三二互证"))
                     )
@@ -635,7 +635,7 @@ def play_current_round(
                 crown_aff = (
                     (mm.bloodline_crown and hn in ("同族", "同花顺"))
                     or (mm.twin_crown and hn in ("成对", "双发", "三条", "三二互证", "四条"))
-                    or (mm.tacit_crown and hn == "双发")
+                    or (mm.tacit_crown and hn in ("双发", "三二互证"))
                     or (mm.inherit_crown and hn in ("连环", "同花顺"))
                     or (mm.mutual_exclusion and hn in ("连环", "同族", "同花顺", "三二互证"))
                 )
@@ -645,7 +645,7 @@ def play_current_round(
                     crown_flags.append("bloodline_crown"); crown_bonus += 60
                 if mm.twin_crown and hn in ("成对", "双发", "三条", "三二互证", "四条"):
                     crown_flags.append("twin_crown"); crown_bonus += 50
-                if mm.tacit_crown and hn == "双发":
+                if mm.tacit_crown and hn in ("双发", "三二互证"):
                     crown_flags.append("tacit_crown"); crown_bonus += 60
                 if mm.inherit_crown and hn in ("连环", "同花顺"):
                     crown_flags.append("inherit_crown"); crown_bonus += 60

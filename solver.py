@@ -22,6 +22,7 @@ _R_KQ: Tuple[int, ...] = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0)
 # Hand type indices for _FastHandScorer
 _HT_NAMES: Tuple[str, ...] = ("散证", "成对", "双发", "三条", "同族", "连环", "三二互证", "四条", "同花顺")
 _HT_IS_PAIR: Tuple[bool, ...] = (False, True, True, True, False, False, True, True, False)
+_HT_IS_TWO_PAIR: Tuple[bool, ...] = (False, False, True, False, False, False, True, False, False)
 _HT_IS_FLUSH: Tuple[bool, ...] = (False, False, False, False, True, False, False, False, True)
 _HT_IS_STRAIGHT: Tuple[bool, ...] = (False, False, False, False, False, True, False, False, True)
 
@@ -231,13 +232,14 @@ class _FastHandScorer:
                 nm = _HT_NAMES[ht]
                 is_f = _HT_IS_FLUSH[ht]
                 is_p = _HT_IS_PAIR[ht]
+                is_tp = _HT_IS_TWO_PAIR[ht]
                 is_s = _HT_IS_STRAIGHT[ht]
                 rb = int(mods.extra_rumor_flat)
                 if mods.bloodline_crown and is_f:
                     rb += 60
                 if mods.twin_crown and is_p:
                     rb += 50
-                if mods.tacit_crown and ht == 2:
+                if mods.tacit_crown and is_tp:
                     rb += 60
                 if mods.inherit_crown and is_s:
                     rb += 60
@@ -261,7 +263,7 @@ class _FastHandScorer:
                         rb += 15 * self.levels[ht] * cnt
                     elif rid == "zhong_zhe_crown" and ht in (3, 6):
                         ca += 12.0 * cnt
-                    elif rid == "jing_zhong_crown" and ht == 2:
+                    elif rid == "jing_zhong_crown" and is_tp:
                         ca += 10.0 * cnt
                     elif rid == "tong_le_crown" and is_f:
                         ca += 10.0 * cnt
@@ -337,7 +339,7 @@ class _FastHandScorer:
                 if is_p:
                     rumor_total += op[1]
             elif tag == "flag_r_tp":
-                if ht == 2:
+                if _HT_IS_TWO_PAIR[ht]:
                     rumor_total += op[1]
             elif tag == "flag_r_str":
                 if is_s:
@@ -360,7 +362,7 @@ class _FastHandScorer:
                 if ht == 3 or ht == 6:
                     cred += op[1]
             elif tag == "c_tp":
-                if ht == 2:
+                if _HT_IS_TWO_PAIR[ht]:
                     cred += op[1]
             elif tag == "c_flush":
                 if is_f:

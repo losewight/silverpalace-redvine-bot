@@ -56,10 +56,12 @@ def check_rules_and_state() -> None:
     m_gx = ModifierState(owned_rules={"gong_xin_crown": 1})
     assert score_hand([Card("10", "R"), Card("10", "S")], m_gx).cred_total == 2.0 + 18.0
 
-    # 默契之冠 (+60 rumor on 双发 only)
+    # 默契之冠 (+60 rumor on 双发 & 三二互证, NOT 成对/四条)
     m_tc = ModifierState(tacit_crown=True)
     assert score_hand([Card("10", "R"), Card("10", "S"), Card("4", "F"), Card("4", "M")], m_tc).score == (40 + 60 + 28) * 2
+    assert score_hand([Card("10", "R"), Card("10", "S"), Card("10", "F"), Card("5", "M"), Card("5", "R")], m_tc).score == (60 + 60 + 40) * 6
     assert score_hand([Card("10", "R"), Card("10", "S")], m_tc).score == 100
+    assert score_hand([Card("K", "R"), Card("K", "S"), Card("K", "F"), Card("K", "M")], m_tc).score == (80 + 40) * 8
 
     # 亲与爱 (同族/同花顺 x2 cred)
     m_qya = ModifierState(owned_rules={"qin_yu_ai": 1})
@@ -461,7 +463,38 @@ def check_v5_optimizations() -> None:
     ev_ak_jm = score_hand([Card("K", "R"), Card("K", "S")], m_ak_jm)
     assert ev_ak_jm.rumor_total == 30 + 40 and ev_ak_jm.cred_total == 2.0 * (2 ** 4) + 24.0, ev_ak_jm
     assert _FastHandScorer(m_ak_jm).best_score([_card_to_cid(Card("K", "R")), _card_to_cid(Card("K", "S"))]) == ev_ak_jm.score
-    print(f"  [PASS] 白银生长/愉悦槽位/穷途之冠悬崖/成长型知情者/200组fast-eval零误差/启发式修复/免费滤牌/重触发联动 | MC={mc_ms:.1f}ms")
+    # 6j. 镜中之冠 / 默契之冠 trigger on 三二互证 (contains 双发), NOT on 成对 or 四条
+    # Live replay L5-D2 [7413]: ['首秀', '节律之冠', '镜中之冠', '同乐之冠'], QQQ88 => 206 * 37 = 7622
+    st_jz = RunState()
+    st_jz.apply_purchase("首秀", "insider")
+    st_jz.apply_purchase("节律之冠", "insider")
+    st_jz.apply_purchase("镜中之冠", "insider")
+    st_jz.apply_purchase("同乐之冠", "insider")
+    st_jz.modifiers.rule_stacks["jie_lv_crown"] = 75  # 5 straights after [7325]
+    st_jz.modifiers.hand_levels["三二互证"].base_rumor = 85  # 1x 烟熏拉格
+    st_jz.modifiers.hand_levels["三二互证"].base_cred = 9
+    cs_7413 = [Card("Q", "M"), Card("Q", "S"), Card("Q", "F"), Card("8", "R"), Card("8", "S")]
+    ev_7413 = score_hand(cs_7413, st_jz.modifiers)
+    assert ev_7413.rumor_total == 206 and ev_7413.cred_total == 37.0 and ev_7413.score == 7622, ev_7413
+    assert _FastHandScorer(st_jz.modifiers).best_score([_card_to_cid(c) for c in cs_7413]) == 7622
+    # Live replay L4-D3 [6614]: 默契之冠 + 白银生长(恐惧+50) + 穷途(恐惧+50,dl=1) + 三位之冠(恐惧+50) => 440*12=5280
+    st_mq = RunState()
+    st_mq.apply_purchase("默契之冠", "insider")
+    st_mq.apply_purchase("穷途之冠", "insider", edition_rumor=50)
+    st_mq.apply_purchase("白银生长", "insider", edition_rumor=50)
+    st_mq.apply_purchase("三位之冠", "insider", edition_rumor=50)
+    st_mq.modifiers.hand_levels["三二互证"].base_rumor = 110
+    st_mq.modifiers.hand_levels["三二互证"].base_cred = 12
+    cs_6614 = [Card("10", "M"), Card("10", "R"), Card("10", "S"), Card("5", "M"), Card("5", "R")]
+    ev_6614 = score_hand(cs_6614, st_mq.modifiers, discards_left=1)
+    assert ev_6614.rumor_total == 440 and ev_6614.cred_total == 12.0 and ev_6614.score == 5280, ev_6614
+    assert _FastHandScorer(st_mq.modifiers, discards_left=1).best_score([_card_to_cid(c) for c in cs_6614]) == 5280
+    # Negative controls: 镜中之冠 does NOT trigger on 成对 or 四条
+    m_jz_only = ModifierState(owned_rules={"jing_zhong_crown": 1})
+    assert score_hand([Card("Q", "M"), Card("Q", "S")], m_jz_only).cred_total == 2.0
+    assert score_hand([Card("K", "M"), Card("K", "R"), Card("K", "S"), Card("K", "F")], m_jz_only).cred_total == 8.0
+    assert _FastHandScorer(m_jz_only).best_score([_card_to_cid(Card("K", s)) for s in ("M", "R", "S", "F")]) == (80 + 40) * 8
+    print(f"  [PASS] 白银生长/愉悦槽位/穷途之冠悬崖/成长型知情者/200组fast-eval零误差/启发式修复/免费滤牌/重触发联动/双发含三二互证 | MC={mc_ms:.1f}ms")
 
 
 if __name__ == "__main__":
