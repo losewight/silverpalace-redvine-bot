@@ -55,18 +55,27 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "孪生之冠": {"kind": "insider", "priority": 100, "auto": True},
     "亲与爱":   {"kind": "insider", "priority": 97,  "auto": True},  # 同族 x2 可信度
     "顺与从":   {"kind": "insider", "priority": 96,  "auto": True},  # 连环 x3 可信度
+    "最后一战": {"kind": "insider", "priority": 96,  "auto": True},  # 每回合最后一次出牌 x3 可信度
     "同谋":     {"kind": "insider", "priority": 95,  "auto": True},
+    "同盟":     {"kind": "insider", "priority": 95,  "auto": True},  # 月牙=蔷薇、雪花=羽毛
     "加冕":     {"kind": "insider", "priority": 92,  "auto": True},  # 计分时 K 与 Q x2 可信度
     "互斥集":   {"kind": "insider", "priority": 88,  "auto": True},
-    "默契之冠": {"kind": "insider", "priority": 85,  "auto": True},  # 双发 +60 传闻
-    "镜中之冠": {"kind": "insider", "priority": 85,  "auto": True},  # 双发 +10 可信度
+    "默契之冠": {"kind": "insider", "priority": 85,  "auto": True},  # 双发/三二互证 +60 传闻
+    "镜中之冠": {"kind": "insider", "priority": 85,  "auto": True},  # 双发/三二互证 +10 可信度
     "同乐之冠": {"kind": "insider", "priority": 85,  "auto": True},  # 同族 +10 可信度
     "众者之冠": {"kind": "insider", "priority": 84,  "auto": True},  # 三条 +12 可信度
+    "孤行之冠": {"kind": "insider", "priority": 84,  "auto": True},  # 未计分牌永久 +4 可信度（初始 +5）
     "流淌之冠": {"kind": "insider", "priority": 82,  "auto": True},  # 连环 +12 可信度
     "双射之冠": {"kind": "insider", "priority": 82,  "auto": True},  # 成对成长 +8 可信度
     "血亲之冠": {"kind": "insider", "priority": 80,  "auto": True},
     "首秀":     {"kind": "insider", "priority": 80,  "auto": True},  # 计分时人物传闻 +6 可信度
     "挑剔":     {"kind": "insider", "priority": 78,  "auto": True},  # 弃牌次数 +1
+    "弃子之冠": {"kind": "insider", "priority": 78,  "auto": True},  # 每张不计分牌 +20 传闻
+    "群像":     {"kind": "insider", "priority": 78,  "auto": True},  # 所有传闻均视为人物传闻
+    "特权":     {"kind": "insider", "priority": 78,  "auto": True},  # 手牌上限 +1
+    "偏爱之冠": {"kind": "insider", "priority": 76,  "auto": True},  # 每打出4次双发类型升1级
+    "辐射":     {"kind": "insider", "priority": 76,  "auto": True},  # 每张打出牌均计分
+    "上流阶层": {"kind": "insider", "priority": 74,  "auto": True},  # 人物传闻 +30 传闻
     "储君之冠": {"kind": "insider", "priority": 76,  "auto": True},  # 每张未强化传闻 +3 传闻 +2 可信度
     "奇数至上": {"kind": "insider", "priority": 76,  "auto": True},  # 奇数传闻(A,9,7,5,3)额外触发1次
     "偶数至上": {"kind": "insider", "priority": 74,  "auto": True},  # 偶数传闻(10,8,6,4,2)额外触发1次
@@ -81,9 +90,11 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     # OCR garble alias: resolved by description text at buy time.
     "过花拉粕": {"kind": "lager",   "priority": 70,  "auto": True, "upgrade": None},
     "公信之冠": {"kind": "insider", "priority": 68,  "auto": True},  # 牌型等级总和 x2 加至可信度
+    "幸运之冠": {"kind": "insider", "priority": 68,  "auto": True},  # 25% 概率提升打出牌型等级
     "双子之冠": {"kind": "insider", "priority": 66,  "auto": True},  # +8 可信度
     "高等教育": {"kind": "insider", "priority": 65,  "auto": True},  # 打出牌型每1级 +15 传闻
     "穷途之冠": {"kind": "insider", "priority": 64,  "auto": True},  # 剩余弃牌>=2 时 +15 可信度
+    "职业酒客": {"kind": "insider", "priority": 62,  "auto": True},  # 饮用拉格回合末产线索
     "二进之冠": {"kind": "insider", "priority": 62,  "auto": True},  # 仅2张计分时 +15 可信度
     "五月拉格": {"kind": "lager",   "priority": 60,  "auto": True, "upgrade": ("连环", 30, 3)},
     "五目拉":   {"kind": "lager",   "priority": 60,  "auto": True, "upgrade": ("连环", 30, 3)},
@@ -131,6 +142,9 @@ _SHOP_ALIASES: Dict[str, str] = {
     "强盜": "强盗",
     "「强盗": "强盗",
     "首秀：宀，乛": "首秀",
+    "!最后一战": "最后一战",
+    "，幸运之冠": "幸运之冠",
+    "上流阶层i：宀，乛": "上流阶层",
 }
 _DESC_HAND_MAP: Tuple[Tuple[str, str], ...] = (
     ("三二互证", "三二互证"),
@@ -194,6 +208,25 @@ _DESC_KEYWORD_NAMES: Tuple[Tuple[str, str], ...] = (
     ("月牙花色传闻", "金月之冠"),
     ("K与Q", "加冕"),
     ("秘密线索数量加倍", "溢流"),
+    ("最后一次出牌", "最后一战"),
+    ("视为同一花色", "同盟"),
+    ("月牙和口硭", "同盟"),
+    ("双发类型传闻", "偏爱之冠"),
+    ("出4次双发", "偏爱之冠"),
+    ("不计分的传闻", "弃子之冠"),
+    ("1弓不讠", "弃子之冠"),
+    ("未被计分的传闻", "孤行之冠"),
+    ("每丁13被讠", "孤行之冠"),
+    ("都会被计分", "辐射"),
+    ("专闻都被计", "辐射"),
+    ("人物传闻+30传闻", "上流阶层"),
+    ("人物传闻十30传闻", "上流阶层"),
+    ("均视为人物传闻", "群像"),
+    ("手牌上限+1", "特权"),
+    ("手牌上限十1", "特权"),
+    ("饮用过1瓶拉格", "职业酒客"),
+    ("提升打出的传闻类型等级", "幸运之冠"),
+    ("升打出的传闻类型等级", "幸运之冠"),
 )
 
 

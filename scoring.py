@@ -38,6 +38,17 @@ ITEM_TO_RULE: Dict[str, str] = {
     "双射之冠": "shuang_she_crown",   # 成对类型永久成长 +8 可信度（日志 19:24..19:28 实测）
     "节律之冠": "jie_lv_crown",       # 连环类型永久成长 +15 传闻
     "穷途之冠": "qiong_tu_crown",     # 剩余弃牌>=2 时 +15 可信度（日志 19:57..19:58 实测）
+    "最后一战": "zui_hou_yi_zhan",    # 每回合最后一次出牌 ×3 可信度
+    "同盟": "tong_meng",              # 月牙=蔷薇、雪花=羽毛
+    "弃子之冠": "qi_zi_crown",        # 每张不计分的打出牌 +20 传闻
+    "孤行之冠": "gu_xing_crown",      # 每张不计分的打出牌永久 +4 可信度（初始 +5）
+    "辐射": "fu_she",                 # 每张打出的牌均计分
+    "上流阶层": "shang_liu_jie_ceng", # 计分时每张人物传闻 +30 传闻
+    "群像": "qun_xiang",              # 所有传闻均视为人物传闻
+    "偏爱之冠": "pian_ai_crown",      # 每打出 4 次双发类型提升 1 级
+    "特权": "te_quan",                # 手牌上限 +1
+    "职业酒客": "zhi_ye_jiu_ke",      # 饮用拉格汽水回合末产线索
+    "幸运之冠": "xing_yun_crown",     # 25% 概率提升打出牌型等级
 }
 
 # Rules that trigger during card scoring (Phase 2), BEFORE insider slot phase (Phase 3, incl. 愉悦 x1.5).
@@ -54,7 +65,10 @@ CARD_PHASE_RULES = frozenset({
     "chang_feng_crown",
     "xue_qiang_crown",
     "jin_yue_crown",
+    "shang_liu_jie_ceng",
 })
+
+_SMEARED_SUIT = {"R": "R", "M": "R", "S": "S", "F": "S"}
 
 _PAIR_HANDS = frozenset({"成对", "双发", "三条", "三二互证", "四条"})
 _TWO_PAIR_HANDS = frozenset({"双发", "三二互证"})  # 实测 6034/6045/6055/7413(镜中之冠) 与 6614(默契之冠)
@@ -179,6 +193,17 @@ def _rule_shuang_zi(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> T
     return (0, 8.0 * cnt, 1.0) if hn in ("成对", "双发", "三条", "三二互证", "四条") else (0, 0.0, 1.0)
 
 
+def _rule_shang_liu(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    all_face = bool((mods.owned_rules or {}).get("qun_xiang", 0) > 0)
+    n_face = len(sc) if all_face else sum(1 for c in sc if c.rank in _FACE_RANKS)
+    return (30 * n_face * cnt, 0.0, 1.0)
+
+
+def _rule_gu_xing(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
+    # Stack seeded at +5/copy in state.apply_purchase; unscored delta handled directly in score_hand.
+    return (0, float(int(mods.rule_stacks.get("gu_xing_crown", 0))), 1.0)
+
+
 def _rule_gong_xin(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
     total_lv = sum(st.level for st in mods.hand_levels.values())
     return (0, float(2 * total_lv * cnt), 1.0)
@@ -211,6 +236,8 @@ MODIFIER_RULES: Dict[str, RuleFn] = {
     "shuang_zi_crown": _rule_shuang_zi,
     "shuang_she_crown": _rule_shuang_she,
     "jie_lv_crown": _rule_jie_lv,
+    "shang_liu_jie_ceng": _rule_shang_liu,
+    "gu_xing_crown": _rule_gu_xing,
 }
 
 
@@ -226,7 +253,7 @@ def _is_straight(orders: List[int]) -> bool:
     return uniq == [2, 3, 4, 5, 14]
 
 
-def classify_hand(cards: List[Card]) -> Tuple[str, List[Card]]:
+def classify_hand(cards: List[Card], smeared: bool = False) -> Tuple[str, List[Card]]:
     """Classify 1..5 selected cards into game hand name and scoring cards.
 
     Verified against HANDOFF.md §3.3 & §3.4:
@@ -248,7 +275,10 @@ def classify_hand(cards: List[Card]) -> Tuple[str, List[Card]]:
     suit_counts = Counter(c.suit for c in cards)
     counts_sorted = sorted(rank_counts.values(), reverse=True)
 
-    is_flush = (n == 5 and len(suit_counts) == 1)
+    if smeared:
+        is_flush = (n == 5 and len({_SMEARED_SUIT.get(c.suit, c.suit) for c in cards}) == 1)
+    else:
+        is_flush = (n == 5 and len(suit_counts) == 1)
     is_straight = _is_straight([c.order for c in cards])
 
     if is_flush and is_straight:
@@ -278,8 +308,16 @@ def classify_hand(cards: List[Card]) -> Tuple[str, List[Card]]:
     return "散证", [high]
 
 
-def _eval_growing_slot_delta(rid: str, hn: str, sc: List[Card], mods: ModifierState, seen_growth: Dict[str, int]) -> Tuple[int, float, float]:
-    """Evaluate a single copy of a growing rule inside slot-order scoring without double-counting stack."""
+def _eval_growing_slot_delta(
+    rid: str,
+    hn: str,
+    sc: List[Card],
+    mods: ModifierState,
+    seen_growth: Dict[str, int],
+    unscored: int = 0,
+    plays_left: int | None = None,
+) -> Tuple[int, float, float]:
+    """Evaluate a single copy of a growing or context-dependent rule inside slot-order scoring."""
     if rid == "bao_he_ji":
         first = seen_growth.get(rid, 0) == 0
         seen_growth[rid] = seen_growth.get(rid, 0) + 1
@@ -295,6 +333,15 @@ def _eval_growing_slot_delta(rid: str, hn: str, sc: List[Card], mods: ModifierSt
         seen_growth[rid] = seen_growth.get(rid, 0) + 1
         base = int(mods.rule_stacks.get(rid, 0)) if first else 0
         return (base + (15 if hn in _STRAIGHT_HANDS else 0), 0.0, 1.0)
+    if rid == "gu_xing_crown":
+        first = seen_growth.get(rid, 0) == 0
+        seen_growth[rid] = seen_growth.get(rid, 0) + 1
+        base = int(mods.rule_stacks.get(rid, 0)) if first else 0
+        return (0, float(base + 4 * unscored), 1.0)
+    if rid == "qi_zi_crown":
+        return (20 * unscored, 0.0, 1.0)
+    if rid == "zui_hou_yi_zhan":
+        return (0, 0.0, 3.0 if plays_left == 1 else 1.0)
     fn = MODIFIER_RULES.get(rid)
     if fn is None:
         return (0, 0.0, 1.0)
@@ -304,6 +351,7 @@ def _eval_growing_slot_delta(rid: str, hn: str, sc: List[Card], mods: ModifierSt
 def _eval_card_phase(
     scoring_cards: List[Card],
     cp_counts: Dict[str, int],
+    all_face: bool = False,
 ) -> Tuple[int, float, float]:
     """Evaluate Phase 2 per-card scoring with Balatro-style retriggers.
 
@@ -319,6 +367,7 @@ def _eval_card_phase(
     r_jm = cp_counts.get("jia_mian", 0)
     r_qq = cp_counts.get("qi_qiao_crown", 0)
     r_oh = cp_counts.get("ou_he_crown", 0)
+    r_sl = cp_counts.get("shang_liu_jie_ceng", 0)
     suit_add = {
         "R": 3.0 * cp_counts.get("xue_qiang_crown", 0),
         "S": 3.0 * cp_counts.get("shuang_xue_crown", 0),
@@ -332,9 +381,14 @@ def _eval_card_phase(
     for c in scoring_cards:
         odd = c.rank in _ODD_RANKS
         even = c.rank in _EVEN_RANKS
-        face = c.rank in _FACE_RANKS
+        face = all_face or (c.rank in _FACE_RANKS)
         trig = 1 + (r_ji if odd else 0) + (r_ou if even else 0) + (r_ak if face else 0)
-        rumor_add += trig * (c.points + 3 * r_cj + (31 * r_qq if odd else 0))
+        rumor_add += trig * (
+            c.points
+            + 3 * r_cj
+            + (31 * r_qq if odd else 0)
+            + (30 * r_sl if face else 0)
+        )
         cred_add += trig * (
             2.0 * r_cj
             + (6.0 * r_sx if face else 0.0)
@@ -347,8 +401,28 @@ def _eval_card_phase(
     return rumor_add, cred_add, cred_mult
 
 
-def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None = None) -> HandEval:
-    hand_name, scoring_cards = classify_hand(cards)
+def score_hand(
+    cards: List[Card],
+    mods: ModifierState,
+    discards_left: int | None = None,
+    plays_left: int | None = None,
+) -> HandEval:
+    slots = mods.insider_slots or []
+    if slots:
+        slot_rules = {sl.get("rule") for sl in slots if sl.get("rule")}
+        has_tong_meng = "tong_meng" in slot_rules
+        has_fu_she = "fu_she" in slot_rules
+        has_qun_xiang = "qun_xiang" in slot_rules
+    else:
+        owned0 = mods.owned_rules or {}
+        has_tong_meng = int(owned0.get("tong_meng", 0)) > 0
+        has_fu_she = int(owned0.get("fu_she", 0)) > 0
+        has_qun_xiang = int(owned0.get("qun_xiang", 0)) > 0
+
+    hand_name, scoring_cards = classify_hand(cards, smeared=has_tong_meng)
+    if has_fu_she:
+        scoring_cards = list(cards)
+    unscored = max(0, len(cards) - len(scoring_cards))
     st = mods.hand_levels[hand_name]
 
     has_flush_type = hand_name in _FLUSH_HANDS
@@ -358,7 +432,6 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
     qiong_tu_active = (discards_left is not None and discards_left >= 2)
     distinct_scoring = len(scoring_cards) >= 2 and len({c.rank for c in scoring_cards}) == len(scoring_cards)
 
-    slots = mods.insider_slots or []
     if slots:
         # Exact Balatro-style 3-phase ordering (verified live 2026-12-20 19:32..19:39):
         # Phase 1: Base hand -> Phase 2: Scoring cards + CARD_PHASE_RULES (with retriggers) -> Phase 3: Insider slots L->R.
@@ -367,7 +440,7 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
             rid = slot.get("rule")
             if rid in CARD_PHASE_RULES:
                 cp_counts[rid] = cp_counts.get(rid, 0) + 1
-        cp_rumor, cp_cred, cp_mult = _eval_card_phase(scoring_cards, cp_counts)
+        cp_rumor, cp_cred, cp_mult = _eval_card_phase(scoring_cards, cp_counts, all_face=has_qun_xiang)
         rumor_total = st.base_rumor + cp_rumor
         cred = (float(st.base_cred) + cp_cred) * cp_mult
 
@@ -398,7 +471,10 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
                 if qiong_tu_active:
                     cred += 15.0
             elif rid and rid not in CARD_PHASE_RULES:
-                dr, dc, cm = _eval_growing_slot_delta(rid, hand_name, scoring_cards, mods, seen_growth)
+                dr, dc, cm = _eval_growing_slot_delta(
+                    rid, hand_name, scoring_cards, mods, seen_growth,
+                    unscored=unscored, plays_left=plays_left,
+                )
                 rumor_total += dr
                 cred += dc
                 if cm != 1.0:
@@ -438,7 +514,7 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
 
         owned = mods.owned_rules or {}
         cp_counts = {k: int(v) for k, v in owned.items() if int(v) > 0 and k in CARD_PHASE_RULES}
-        cp_rumor, cp_cred, cp_mult = _eval_card_phase(scoring_cards, cp_counts)
+        cp_rumor, cp_cred, cp_mult = _eval_card_phase(scoring_cards, cp_counts, all_face=has_qun_xiang)
         rule_rumor = cp_rumor
         rule_cred_add = cp_cred
         rule_cred_mult = cp_mult
@@ -448,6 +524,16 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
             if rid == "qiong_tu_crown":
                 if qiong_tu_active:
                     rule_cred_add += 15.0 * cnt
+                continue
+            if rid == "zui_hou_yi_zhan":
+                if plays_left == 1:
+                    rule_cred_mult *= 3.0 ** cnt
+                continue
+            if rid == "qi_zi_crown":
+                rule_rumor += 20 * unscored * cnt
+                continue
+            if rid == "gu_xing_crown":
+                rule_cred_add += float(int(mods.rule_stacks.get("gu_xing_crown", 0)) + 4 * unscored * cnt)
                 continue
             fn = MODIFIER_RULES.get(rid)
             if fn is None:

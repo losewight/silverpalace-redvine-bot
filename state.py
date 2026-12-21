@@ -95,6 +95,9 @@ class RunState:
             rid = ITEM_TO_RULE.get(name)
             if rid:
                 m.owned_rules[rid] = m.owned_rules.get(rid, 0) + 1
+                if rid == "gu_xing_crown":
+                    # Verbatim card text: "当前可信度+5" initial value per copy.
+                    m.rule_stacks["gu_xing_crown"] = int(m.rule_stacks.get("gu_xing_crown", 0)) + 5
             if edition_cred:
                 m.extra_cred_flat += edition_cred
             if edition_rumor:

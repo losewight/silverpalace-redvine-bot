@@ -101,7 +101,12 @@ class ModifierState:
         st.base_cred += cred_delta
         st.level += 1
 
-    def commit_play_growth(self, hand_name: str, scoring_cards: List[Card]) -> None:
+    def commit_play_growth(
+        self,
+        hand_name: str,
+        scoring_cards: List[Card],
+        played_cards: Optional[List[Card]] = None,
+    ) -> None:
         """Persist permanent growth for scaling insiders after a real play executes."""
         rules = self.owned_rules or {}
         if rules.get("shuang_she_crown", 0) > 0 and hand_name in ("成对", "双发", "三条", "三二互证", "四条"):
@@ -113,6 +118,13 @@ class ModifierState:
         if rules.get("bao_he_ji", 0) > 0 and len(scoring_cards) == 5:
             inc = 4 * int(rules["bao_he_ji"])
             self.rule_stacks["bao_he_ji"] = int(self.rule_stacks.get("bao_he_ji", 0)) + inc
+        if rules.get("gu_xing_crown", 0) > 0 and played_cards is not None and not rules.get("fu_she"):
+            unscored = max(0, len(played_cards) - len(scoring_cards))
+            if unscored > 0:
+                inc = 4 * unscored * int(rules["gu_xing_crown"])
+                self.rule_stacks["gu_xing_crown"] = int(self.rule_stacks.get("gu_xing_crown", 0)) + inc
+        if rules.get("pian_ai_crown", 0) > 0 and hand_name in ("双发", "三二互证"):
+            self.rule_stacks["pian_ai_crown"] = int(self.rule_stacks.get("pian_ai_crown", 0)) + int(rules["pian_ai_crown"])
 
 
 @dataclass

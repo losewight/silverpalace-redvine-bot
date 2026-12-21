@@ -23,15 +23,122 @@ from vision import (
 )
 
 
+_HAND_BASE_FREQ: Dict[str, float] = {
+    "成对": 0.28,
+    "双发": 0.28,
+    "连环": 0.18,
+    "同族": 0.08,
+    "三二互证": 0.08,
+    "三条": 0.04,
+    "散证": 0.03,
+    "同花顺": 0.015,
+    "四条": 0.007,
+}
+_HAND_CARD_RUMOR_APPROX: Dict[str, int] = {
+    "散证": 9,
+    "成对": 14,
+    "双发": 26,
+    "三条": 21,
+    "同族": 35,
+    "连环": 30,
+    "三二互证": 35,
+    "四条": 28,
+    "同花顺": 35,
+}
+
+
+def _score_lager_item(it: Any, state: RunState) -> int:
+    """Estimate marginal ΔEV/price priority for a lager upgrade based on active build & play frequency."""
+    m = state.modifiers
+    rules = m.owned_rules or {}
+    meta = SHOP_CATALOG.get(it.name, {})
+    up = parse_lager_upgrade(getattr(it, "raw_text", "")) or meta.get("upgrade")
+    if not up:
+        return 0
+    hname, dr, dc = up
+    clues = state.clues or 0
+    price = max(1, int(it.price or 3))
+
+    has_gong_xin = int(rules.get("gong_xin_crown", 0)) > 0
+    has_gao_deng = int(rules.get("gao_deng_jiao_yu", 0))
+    has_straight_build = bool(rules.get("shun_yu_cong") or rules.get("liu_tang_crown") or m.inherit_crown or rules.get("jie_lv_crown"))
+    has_tp_build = bool(m.tacit_crown or rules.get("jing_zhong_crown") or rules.get("pian_ai_crown"))
+    has_flush_build = bool(m.bloodline_crown or rules.get("tong_le_crown") or rules.get("qin_yu_ai") or rules.get("tong_meng"))
+    has_trips_build = bool(rules.get("san_wei_crown") or rules.get("zhong_zhe_crown"))
+    has_pair_build = bool(m.twin_crown or rules.get("shuang_zi_crown") or rules.get("shuang_she_crown") or rules.get("er_jin_crown"))
+
+    is_build_target = (
+        (has_straight_build and hname in ("连环", "同花顺"))
+        or (has_flush_build and hname in ("同族", "同花顺"))
+        or (has_tp_build and hname in ("双发", "三二互证"))
+        or (has_trips_build and hname in ("三条", "三二互证"))
+        or (has_pair_build and hname in ("成对", "双发"))
+    )
+
+    # Gate low-frequency lagers (v5+ telemetry: 四彩/完美/孤独 wasted 117/637 clues for ~6.5% real plays).
+    if hname in ("四条", "同花顺", "散证") and not has_gong_xin and not is_build_target and clues < 22:
+        return 0
+    if hname == "三条" and not has_gong_xin and not has_trips_build and clues < 16:
+        return 0
+    # Reserve early clues for core insiders & refreshes when no build synergy matches.
+    if m.insider_count < m.insider_cap and state.round <= 6 and clues <= 8 and not is_build_target and not has_gong_xin:
+        return 0
+
+    freq = _HAND_BASE_FREQ.get(hname, 0.05)
+    if state.no_face and hname in ("成对", "双发", "三二互证", "四条"):
+        freq *= 1.15
+    if has_straight_build:
+        if hname == "连环":
+            freq = max(0.35, freq * 1.9)
+        elif hname == "同花顺":
+            freq *= 2.5
+    if has_flush_build:
+        if hname == "同族":
+            freq = max(0.38, freq * 3.0)
+        elif hname == "同花顺":
+            freq *= 3.5
+    if has_tp_build:
+        if hname == "双发":
+            freq = max(0.40, freq * 1.4)
+        elif hname == "三二互证":
+            freq = max(0.16, freq * 1.8)
+    if has_trips_build:
+        if hname == "三条":
+            freq = max(0.12, freq * 2.8)
+        elif hname == "三二互证":
+            freq = max(0.18, freq * 2.2)
+    if has_pair_build:
+        if hname == "成对":
+            freq = max(0.36, freq * 1.3)
+        elif hname == "双发":
+            freq = max(freq, 0.32)
+
+    st = m.hand_levels.get(hname)
+    base_r = (st.base_rumor if st else 40) + _HAND_CARD_RUMOR_APPROX.get(hname, 20)
+    base_c = max(1.0, float(st.base_cred if st else 2))
+    dr_eff = dr + 15 * has_gao_deng
+    rel_gain = ((base_r + dr_eff) * (base_c + dc)) / max(1.0, base_r * base_c) - 1.0
+    roi = freq * rel_gain / price
+    if has_gong_xin:
+        roi += 0.06 * int(rules.get("gong_xin_crown", 0)) / price
+    # Scale into the insider priority space without saturating (build target gets +28, non-build filler ~6-44).
+    score = round(roi * 280) + (28 if is_build_target else 0)
+    return int(min(84, max(1, score)))
+
+
 def pick_auto_shop_item(items: List[Any], state: RunState) -> Optional[Any]:
     clues = state.clues
     if clues is None:
         return None
     m = state.modifiers
     rules = m.owned_rules or {}
-    has_straight_build = bool(rules.get("shun_yu_cong") or rules.get("liu_tang_crown") or m.inherit_crown)
-    has_tp_build = bool(m.tacit_crown or rules.get("jing_zhong_crown"))
-    has_flush_build = bool(m.bloodline_crown or rules.get("tong_le_crown") or rules.get("qin_yu_ai"))
+    has_straight_build = bool(rules.get("shun_yu_cong") or rules.get("liu_tang_crown") or m.inherit_crown or rules.get("jie_lv_crown"))
+    has_tp_build = bool(m.tacit_crown or rules.get("jing_zhong_crown") or rules.get("pian_ai_crown"))
+    has_flush_build = bool(m.bloodline_crown or rules.get("tong_le_crown") or rules.get("qin_yu_ai") or rules.get("tong_meng"))
+    has_unscored_build = bool(rules.get("qi_zi_crown") or rules.get("gu_xing_crown"))
+    has_splash = bool(rules.get("fu_she"))
+    has_face_rule = bool(rules.get("shou_xiu") or rules.get("an_ke") or rules.get("shang_liu_jie_ceng") or rules.get("jia_mian"))
+    has_qun_xiang = bool(rules.get("qun_xiang"))
     best = None
     best_prio = 0
     for it in items:
@@ -42,36 +149,52 @@ def pick_auto_shop_item(items: List[Any], state: RunState) -> Optional[Any]:
             continue
         if state.no_face and it.name in ("加冕", "首秀", "安可"):
             continue
+        if state.no_face and it.name == "上流阶层" and not has_qun_xiang:
+            continue
+        if state.no_face and it.name == "群像" and not has_face_rule:
+            continue
+        # Mutual exclusion: 辐射 scores every played card, disabling 弃子之冠 / 孤行之冠.
+        if it.name == "辐射" and has_unscored_build:
+            continue
+        if it.name in ("弃子之冠", "孤行之冠") and has_splash:
+            continue
         if it.name == "溢流" and min(20, (clues - it.price) * 2) <= clues:
             continue
         if meta.get("kind") == "insider" and m.insider_count >= m.insider_cap:
             if "狂热" not in getattr(it, "raw_text", ""):
                 continue
-        if it.name == "孤独拉格" and m.insider_count < m.insider_cap and clues <= 6 and state.round <= 4:
-            continue
-        prio = int(meta.get("priority", 0))
-        if has_straight_build and it.name in ("五月拉格", "流淌之冠", "承继之冠", "顺与从", "节律之冠"):
-            prio += 20
-        if has_tp_build and it.name in ("双料拉格", "默契之冠", "镜中之冠"):
-            prio += 18
-        if has_flush_build and it.name in ("同心拉格", "同乐之冠", "血亲之冠", "亲与爱"):
-            prio += 18
-        if (rules.get("qi_qiao_crown") or rules.get("ji_shu_zhi_shang")) and it.name in ("奇巧之冠", "奇数至上"):
-            prio += 12
-        if (rules.get("ou_he_crown") or rules.get("ou_shu_zhi_shang")) and it.name in ("偶合之冠", "偶数至上"):
-            prio += 12
-        if (rules.get("shou_xiu") or rules.get("an_ke") or rules.get("jia_mian")) and it.name in ("首秀", "安可", "加冕"):
-            prio += 12
-        if meta.get("kind") == "insider":
-            desc = getattr(it, "raw_text", "")
-            # OFFLINE_EVAL.md ablation (+6.8% win rate on 3-play 阿芙 III): boost bonus editions early.
-            early_bonus = m.insider_count < 3
-            if "恐惧" in desc:
-                prio += 14 if early_bonus else 8
-            if "狡猾" in desc:
-                prio += 18 if early_bonus else 10
-            if "狂热" in desc:
-                prio += 20 if early_bonus else 12
+        if meta.get("kind") == "lager":
+            prio = _score_lager_item(it, state)
+            if prio <= 0:
+                continue
+        else:
+            prio = int(meta.get("priority", 0))
+            if has_straight_build and it.name in ("流淌之冠", "承继之冠", "顺与从", "节律之冠"):
+                prio += 20
+            if has_tp_build and it.name in ("默契之冠", "镜中之冠", "偏爱之冠"):
+                prio += 18
+            if has_flush_build and it.name in ("同乐之冠", "血亲之冠", "亲与爱", "同盟"):
+                prio += 18
+            if has_unscored_build and it.name in ("弃子之冠", "孤行之冠"):
+                prio += 18
+            if (rules.get("qi_qiao_crown") or rules.get("ji_shu_zhi_shang")) and it.name in ("奇巧之冠", "奇数至上"):
+                prio += 12
+            if (rules.get("ou_he_crown") or rules.get("ou_shu_zhi_shang")) and it.name in ("偶合之冠", "偶数至上"):
+                prio += 12
+            if (has_face_rule or has_qun_xiang) and it.name in ("首秀", "安可", "加冕", "上流阶层", "群像"):
+                prio += 14
+            if it.name == "职业酒客" and state.round <= 6:
+                prio += 14
+            if meta.get("kind") == "insider":
+                desc = getattr(it, "raw_text", "")
+                # OFFLINE_EVAL.md ablation (+6.8% win rate on 3-play 阿芙 III): boost bonus editions early.
+                early_bonus = m.insider_count < 3
+                if "恐惧" in desc:
+                    prio += 14 if early_bonus else 8
+                if "狡猾" in desc:
+                    prio += 18 if early_bonus else 10
+                if "狂热" in desc:
+                    prio += 20 if early_bonus else 12
         if prio > best_prio:
             best_prio = prio
             best = it
@@ -416,11 +539,16 @@ def auto_shop_phase(
                     return {"status": "paused", "detail": br, "bought": bought_any}
                 break
             continue
-        if (
-            refreshes_used < refresh_budget
-            and state.modifiers.insider_count < state.modifiers.insider_cap
-            and (state.clues or 0) >= 12
-        ):
+        can_refresh_for_insiders = (
+            state.modifiers.insider_count < state.modifiers.insider_cap
+            and (state.clues or 0) >= 10
+        )
+        can_refresh_for_upgrades = (
+            state.modifiers.insider_count >= state.modifiers.insider_cap
+            and (state.clues or 0) >= 18
+            and state.round <= max(10, state.round_total - 2)
+        )
+        if refreshes_used < refresh_budget and (can_refresh_for_insiders or can_refresh_for_upgrades):
             rr = shop_refresh(client, grabber, ocr, state, log_path=log_path)
             refreshes_used += 1
             if rr.get("status") != "ok":

@@ -497,6 +497,137 @@ def check_v5_optimizations() -> None:
     print(f"  [PASS] 白银生长/愉悦槽位/穷途之冠悬崖/成长型知情者/200组fast-eval零误差/启发式修复/免费滤牌/重触发联动/双发含三二互证 | MC={mc_ms:.1f}ms")
 
 
+def check_v55_shop_and_insiders() -> None:
+    print("\n=== 7. v5.5 Dynamic Shop ROI & P1 Insiders ===")
+    from scoring import score_hand
+    from solver import DeckTracker, _FastHandScorer, _card_to_cid, _evaluate_flush_discard, best_play
+
+    def _mk(idx: int, name: str, price: int, desc: str = "") -> ShopItem:
+        return ShopItem(index=idx, name=name, raw_text=desc, price=price, buy_center=(0, 0), ocr_box=(0, 0, 1, 1), is_known=True)
+
+    # 7a. P0 shop ROI: skip low-frequency lagers without build/surplus, prefer high-frequency/synergy lagers
+    st_s = RunState(round=8, clues=12)
+    st_s.modifiers.insider_count = 5
+    low_lagers = [_mk(0, "四彩拉格", 3), _mk(1, "完美拉格", 3), _mk(2, "孤独拉格", 3), _mk(3, "三花拉格", 3)]
+    assert pick_auto_shop_item(low_lagers, st_s) is None
+    assert pick_auto_shop_item(low_lagers + [_mk(4, "琥珀拉格", 3)], st_s).name == "琥珀拉格"
+    # Rich surplus (clues >= 22) or 公信之冠 unlocks low-frequency lagers
+    st_rich = RunState(round=8, clues=25)
+    st_rich.modifiers.insider_count = 5
+    assert pick_auto_shop_item([_mk(0, "完美拉格", 3)], st_rich).name == "完美拉格"
+    st_gx = RunState(round=8, clues=12)
+    st_gx.apply_purchase("公信之冠", "insider")
+    assert pick_auto_shop_item([_mk(0, "四彩拉格", 3)], st_gx).name == "四彩拉格"
+    # Reserve early clues when insider slots are open
+    st_early = RunState(round=2, clues=7)
+    assert pick_auto_shop_item([_mk(0, "琥珀拉格", 3)], st_early) is None
+    # 同盟 boosts 同心拉格 over 双料拉格
+    st_fl = RunState(round=8, clues=12)
+    st_fl.apply_purchase("同盟", "insider")
+    assert pick_auto_shop_item([_mk(0, "双料拉格", 3), _mk(1, "同心拉格", 3)], st_fl).name == "同心拉格"
+
+    # 7b. Mutual exclusions & no_face guards
+    st_nf = RunState(no_face=True, clues=20)
+    assert pick_auto_shop_item([_mk(0, "上流阶层", 6)], st_nf) is None
+    assert pick_auto_shop_item([_mk(0, "群像", 6)], st_nf) is None
+    st_qz = RunState(clues=20)
+    st_qz.apply_purchase("弃子之冠", "insider")
+    assert pick_auto_shop_item([_mk(0, "辐射", 6)], st_qz) is None
+    st_fs = RunState(clues=20)
+    st_fs.apply_purchase("辐射", "insider")
+    assert pick_auto_shop_item([_mk(0, "弃子之冠", 6), _mk(1, "孤行之冠", 6)], st_fs) is None
+
+    # 7c. 最后一战 (x3 cred only on plays_left == 1)
+    st_zh = RunState()
+    st_zh.apply_purchase("最后一战", "insider")
+    p10 = [Card("10", "R"), Card("10", "S")]
+    assert score_hand(p10, st_zh.modifiers, plays_left=2).cred_total == 2.0
+    assert score_hand(p10, st_zh.modifiers, plays_left=None).cred_total == 2.0
+    assert score_hand(p10, st_zh.modifiers, plays_left=1).cred_total == 6.0
+    assert _FastHandScorer(st_zh.modifiers, plays_left=1).best_score([_card_to_cid(c) for c in p10]) == 300
+
+    # 7d. 同盟 (R==M, S==F smeared flush & straight-flush)
+    st_tm = RunState()
+    st_tm.apply_purchase("同盟", "insider")
+    sf_rm = [Card("9", "R"), Card("8", "M"), Card("7", "R"), Card("6", "M"), Card("5", "R")]
+    ev_tm = score_hand(sf_rm, st_tm.modifiers)
+    assert ev_tm.hand_name == "同花顺", ev_tm
+    assert _FastHandScorer(st_tm.modifiers).best_score([_card_to_cid(c) for c in sf_rm]) == ev_tm.score
+    fl_sf = [Card("A", "S"), Card("K", "F"), Card("9", "S"), Card("4", "F"), Card("2", "S")]
+    assert score_hand(fl_sf, st_tm.modifiers).hand_name == "同族"
+    tm_draw = [Card("A", "S", slot=0), Card("K", "F", slot=1), Card("9", "S", slot=2), Card("4", "F", slot=3),
+               Card("2", "R", slot=4), Card("3", "M", slot=5), Card("7", "R", slot=6), Card("8", "M", slot=7)]
+    dt_tm = DeckTracker()
+    dt_tm.mark_seen(tm_draw)
+    fp_tm = _evaluate_flush_discard(tm_draw, st_tm.modifiers, dt_tm)
+    assert fp_tm is not None and "同族" in fp_tm.hand_name
+
+    # 7e. 弃子之冠 (+20/unscored) & 孤行之冠 (init +5, +4/unscored, persists) & best_play picks 5-card hand
+    st_ug = RunState()
+    st_ug.apply_purchase("弃子之冠", "insider")
+    st_ug.apply_purchase("孤行之冠", "insider")
+    assert st_ug.modifiers.rule_stacks["gu_xing_crown"] == 5
+    h_ug = [Card("10", "R", slot=0), Card("10", "S", slot=1), Card("2", "F", slot=2),
+            Card("4", "M", slot=3), Card("6", "F", slot=4), Card("8", "S", slot=5)]
+    bp_c, bp_ev = best_play(h_ug, st_ug.modifiers, remaining_needed=10**9)
+    # 散证 + 4 unscored (rumor=10+10+80=100, cred=1+5+16=22 -> 2200) beats 成对 + 3 unscored (2090)!
+    assert len(bp_c) == 5 and bp_ev.hand_name == "散证"
+    assert bp_ev.rumor_total == 100 and bp_ev.cred_total == 22.0 and bp_ev.score == 2200, bp_ev
+    assert score_hand(h_ug[:5], st_ug.modifiers).score == 2090
+    assert _FastHandScorer(st_ug.modifiers).best_score([_card_to_cid(c) for c in h_ug]) == 2200
+    st_ug.modifiers.commit_play_growth(bp_ev.hand_name, bp_ev.scoring_cards, played_cards=bp_c)
+    assert st_ug.modifiers.rule_stacks["gu_xing_crown"] == 21
+
+    # 7f. 辐射 (every played card scores; unscored=0 disables 弃子/孤行 bonus)
+    st_rad = RunState()
+    st_rad.apply_purchase("辐射", "insider")
+    st_rad.apply_purchase("弃子之冠", "insider")
+    rad_5 = [Card("10", "R"), Card("10", "S"), Card("A", "F"), Card("5", "M"), Card("3", "R")]
+    ev_rad = score_hand(rad_5, st_rad.modifiers)
+    assert len(ev_rad.scoring_cards) == 5 and ev_rad.rumor_total == 30 + 39, ev_rad  # unscored=0
+    assert _FastHandScorer(st_rad.modifiers).best_score([_card_to_cid(c) for c in rad_5]) == ev_rad.score
+
+    # 7g. 群像 + 上流阶层 + 首秀 + 安可 (non-face counts as face, 加冕 stays K/Q only)
+    st_qx = RunState()
+    st_qx.apply_purchase("群像", "insider")
+    st_qx.apply_purchase("上流阶层", "insider")
+    st_qx.apply_purchase("首秀", "insider")
+    st_qx.apply_purchase("安可", "insider")
+    st_qx.apply_purchase("加冕", "insider")
+    p5 = [Card("5", "R"), Card("5", "S")]
+    ev_qx = score_hand(p5, st_qx.modifiers)
+    # Each 5 triggers twice (安可): rumor = 30 + 2*2*(5+30) = 170; cred = 2 + 2*2*6 = 26; no K/Q => no 加冕
+    assert ev_qx.rumor_total == 170 and ev_qx.cred_total == 26.0 and ev_qx.score == 4420, ev_qx
+    assert _FastHandScorer(st_qx.modifiers).best_score([_card_to_cid(c) for c in p5]) == 4420
+
+    # 7h. 偏爱之冠 counter increments on 双发 & 三二互证
+    st_pa = RunState()
+    st_pa.apply_purchase("偏爱之冠", "insider")
+    st_pa.modifiers.commit_play_growth("双发", [], played_cards=[])
+    st_pa.modifiers.commit_play_growth("三二互证", [], played_cards=[])
+    st_pa.modifiers.commit_play_growth("成对", [], played_cards=[])
+    assert st_pa.modifiers.rule_stacks["pian_ai_crown"] == 2
+
+    # 7i. Verbatim noisy OCR matching for new P1 items
+    ocr_cases = [
+        ("!最后一战", "回合的最后一次出牌 x3可信度", "最后一战"),
+        ("同盟", "月牙和口硭视为同一花色， 同一花色。", "同盟"),
+        ("偏爱之冠", "出4次双发类型传闻， 1次双发类型 等级", "偏爱之冠"),
+        ("弃子之冠", "1弓不讠 +20传闻", "弃子之冠"),
+        ("孤行之冠", "每丁13被讠 得十4可信度 当前可信度+5", "孤行之冠"),
+        ("辐射", "张打 专闻都被计", "辐射"),
+        ("上流阶层i：宀，乛", "+30传闻", "上流阶层"),
+        ("，幸运之冠", "有25％概 升打出的传闻类型等级", "幸运之冠"),
+        ("未知", "所有传闻均视为人物传闻", "群像"),
+        ("未知", "手牌上限+1", "特权"),
+        ("未知", "本局每饮用过1瓶拉格汽水", "职业酒客"),
+    ]
+    for raw, desc, expect in ocr_cases:
+        nm, known = match_shop_catalog(raw, desc)
+        assert nm == expect and known, (raw, desc, nm, known)
+    print("  [PASS] 动态商店ROI/互斥守卫/最后一战/同盟/弃子/孤行/辐射/群像+上流阶层/偏爱/OCR噪声别名")
+
+
 if __name__ == "__main__":
     check_compile()
     check_rules_and_state()
@@ -504,4 +635,5 @@ if __name__ == "__main__":
     check_catalog_cleanup()
     replay_log_summary()
     check_v5_optimizations()
+    check_v55_shop_and_insiders()
     print("\n=== ALL REPLAY & UNIT CHECKS PASSED ===")
