@@ -54,8 +54,9 @@ def _run_interactive_launcher(args: argparse.Namespace) -> bool:
     cua_found = bool(find_cua_exe())
     drv_label = "cua-driver（已检测到）" if (args.driver == "cua" or (args.driver == "auto" and cua_found)) else "原生 Win32（免外部驱动）"
     print("=" * 56)
-    print("  《红藤秘弈》全自动助手 v5.5（纯本地 / 无大模型）")
+    print("  《红藤秘弈》全自动助手 v5.5")
     print(f"  输入后端：{drv_label}")
+    print("  权限提示：请右键【以管理员身份运行】以防游戏拦截点击")
     print("  停止方式：随时关闭窗口或按 Ctrl+C")
     print("=" * 56)
     print("  [1 / 直接回车] 一键启动全自动推进（保留体力 80）")
