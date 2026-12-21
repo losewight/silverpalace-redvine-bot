@@ -494,6 +494,39 @@ class FastGrabber:
                 pass
         return self.client.capture_client_png(self._tmp_png)
 
+    def wait_until_settled(
+        self,
+        roi: Optional[Tuple[int, int, int, int]] = None,
+        poll_sec: float = 0.08,
+        diff_thresh: float = 1.2,
+        max_wait: float = 3.0,
+        stable_needed: int = 2,
+    ) -> Tuple[np.ndarray, Image.Image]:
+        prev: Optional[np.ndarray] = None
+        stable = 0
+        deadline = time.monotonic() + max_wait
+        arr, im = self.grab()
+        while time.monotonic() < deadline:
+            h = arr.shape[0]
+            if roi is None:
+                db = dy_bot(h)
+                x0, y0, x1, y1 = 500, 743 + db, 1430, 993 + db
+            else:
+                x0, y0, x1, y1 = roi
+            cur = arr[y0:y1, x0:x1, :].astype(np.float32)
+            if prev is not None and cur.shape == prev.shape:
+                diff = float(np.abs(cur - prev).mean())
+                if diff <= diff_thresh:
+                    stable += 1
+                    if stable >= stable_needed:
+                        return arr, im
+                else:
+                    stable = 0
+            prev = cur
+            time.sleep(poll_sec)
+            arr, im = self.grab()
+        return arr, im
+
 
 class Win32Client:
     """Zero-dependency native Win32 input/window backend for standalone GitHub Release builds."""
@@ -694,36 +727,3 @@ def create_input_client(driver_mode: str = "auto", session: str = "game", use_mc
     if cua_exe:
         return CuaClient(exe=cua_exe, session=session, use_mcp=use_mcp)
     return Win32Client()
-
-    def wait_until_settled(
-        self,
-        roi: Optional[Tuple[int, int, int, int]] = None,
-        poll_sec: float = 0.08,
-        diff_thresh: float = 1.2,
-        max_wait: float = 3.0,
-        stable_needed: int = 2,
-    ) -> Tuple[np.ndarray, Image.Image]:
-        prev: Optional[np.ndarray] = None
-        stable = 0
-        deadline = time.monotonic() + max_wait
-        arr, im = self.grab()
-        while time.monotonic() < deadline:
-            h = arr.shape[0]
-            if roi is None:
-                db = dy_bot(h)
-                x0, y0, x1, y1 = 500, 743 + db, 1430, 993 + db
-            else:
-                x0, y0, x1, y1 = roi
-            cur = arr[y0:y1, x0:x1, :].astype(np.float32)
-            if prev is not None and cur.shape == prev.shape:
-                diff = float(np.abs(cur - prev).mean())
-                if diff <= diff_thresh:
-                    stable += 1
-                    if stable >= stable_needed:
-                        return arr, im
-                else:
-                    stable = 0
-            prev = cur
-            time.sleep(poll_sec)
-            arr, im = self.grab()
-        return arr, im

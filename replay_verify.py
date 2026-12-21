@@ -628,6 +628,18 @@ def check_v55_shop_and_insiders() -> None:
     print("  [PASS] 动态商店ROI/互斥守卫/最后一战/同盟/弃子/孤行/辐射/群像+上流阶层/偏爱/OCR噪声别名")
 
 
+def check_driver_api_contract() -> None:
+    from driver import CuaClient, FastGrabber, Win32Client
+    for cls, methods in (
+        (FastGrabber, ("grab", "wait_until_settled")),
+        (CuaClient, ("resolve_window", "optimize_driver", "ensure_visible", "is_foreground", "bring_to_front", "capture_client_png", "batch_clicks", "call")),
+        (Win32Client, ("resolve_window", "optimize_driver", "ensure_visible", "is_foreground", "bring_to_front", "capture_client_png", "batch_clicks", "call")),
+    ):
+        for m in methods:
+            assert hasattr(cls, m) and callable(getattr(cls, m)), f"{cls.__name__} missing {m}()"
+    print("  [PASS] driver API contract (FastGrabber / CuaClient / Win32Client)")
+
+
 if __name__ == "__main__":
     check_compile()
     check_rules_and_state()
@@ -636,4 +648,5 @@ if __name__ == "__main__":
     replay_log_summary()
     check_v5_optimizations()
     check_v55_shop_and_insiders()
+    check_driver_api_contract()
     print("\n=== ALL REPLAY & UNIT CHECKS PASSED ===")
