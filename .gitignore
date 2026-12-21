@@ -8,3 +8,7 @@ __pycache__/
 !templates/*.png
 run_state.json
 cache/
+build/
+dist/
+AGENT_PLAYBOOK.md
+HANDOFF_CAMPAIGN.md

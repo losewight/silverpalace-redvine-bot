@@ -19,12 +19,7 @@ from scoring import score_hand
 from solver import DeckTracker, decide_move
 from vision import detect_screen, parse_hud_numbers, parse_shop_items, read_hand
 
-SCRATCH_DIR = (
-    r"<REDACTED_SCRATCH_DIR>"
-    r"\<REDACTED_ID>"
-    r"\<REDACTED_ID>"
-    r"\<REDACTED_SCRATCH>"
-)
+SCRATCH_DIR = os.environ.get("REDVINE_SCREENSHOT_DIR", "")
 
 
 def test_scoring_equations() -> None:
@@ -169,6 +164,9 @@ def test_warm_ocr_shops_and_hud() -> None:
 
 if __name__ == "__main__":
     test_scoring_equations()
-    test_solver_speed_and_rounds()
-    test_all_screenshots()
-    test_warm_ocr_shops_and_hud()
+    if SCRATCH_DIR and os.path.isdir(SCRATCH_DIR):
+        test_solver_speed_and_rounds()
+        test_all_screenshots()
+        test_warm_ocr_shops_and_hud()
+    else:
+        print("\n[skip] Set REDVINE_SCREENSHOT_DIR to run screenshot vision/OCR checks.")

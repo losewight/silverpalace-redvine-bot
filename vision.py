@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from collections import Counter
 from typing import Dict, List, Optional, Tuple
 
@@ -35,7 +36,8 @@ from coords import (
 from models import Card, ShopItem
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-TEMPLATE_DIR = os.path.join(SCRIPT_DIR, "templates")
+_RESOURCE_DIR = str(getattr(sys, "_MEIPASS", SCRIPT_DIR)) if getattr(sys, "frozen", False) else SCRIPT_DIR
+TEMPLATE_DIR = os.path.join(_RESOURCE_DIR, "templates")
 
 # Backward-compatible aliases (canonical space is 1920x1080 client area)
 EXPECTED_W = CLIENT_W

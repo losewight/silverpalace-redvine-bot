@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -9,7 +12,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import mss
 import numpy as np
+import win32con
 import win32gui
+import win32process
 from PIL import Image
 
 from coords import (
@@ -22,13 +27,124 @@ from coords import (
     to_client_frame,
 )
 
-CUA_EXE_DEFAULT = r"<LOCALAPPDATA>\Programs\Cua\cua-driver\bin\cua-driver.exe"
+CUA_EXE_DEFAULT = os.path.join(
+    os.environ.get("LOCALAPPDATA", ""),
+    "Programs",
+    "Cua",
+    "cua-driver",
+    "bin",
+    "cua-driver.exe",
+)
 CUA_SOCKET_DEFAULT = r"\\.\pipe\cua-driver"
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPT_DIR = (
+    os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
 
 
 class SafetyBlockError(RuntimeError):
     pass
+
+
+# --- Native Win32 SendInput structs (64-bit Windows sizeof(INPUT) == 40) ---
+_INPUT_MOUSE = 0
+_INPUT_KEYBOARD = 1
+_MOUSEEVENTF_LEFTDOWN = 0x0002
+_MOUSEEVENTF_LEFTUP = 0x0004
+_KEYEVENTF_KEYUP = 0x0002
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", _MOUSEINPUT),
+        ("ki", _KEYBDINPUT),
+        ("hi", _HARDWAREINPUT),
+    ]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", wintypes.DWORD),
+        ("union", _INPUT_UNION),
+    ]
+
+
+def _send_mouse_flags(flags: int) -> int:
+    inp = _INPUT(type=_INPUT_MOUSE, union=_INPUT_UNION(mi=_MOUSEINPUT(0, 0, 0, flags, 0, 0)))
+    return int(ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT)))
+
+
+def _send_vk(vk: int) -> int:
+    down = _INPUT(type=_INPUT_KEYBOARD, union=_INPUT_UNION(ki=_KEYBDINPUT(vk, 0, 0, 0, 0)))
+    up = _INPUT(type=_INPUT_KEYBOARD, union=_INPUT_UNION(ki=_KEYBDINPUT(vk, 0, _KEYEVENTF_KEYUP, 0, 0)))
+    arr = (_INPUT * 2)(down, up)
+    return int(ctypes.windll.user32.SendInput(2, arr, ctypes.sizeof(_INPUT)))
+
+
+def find_cua_exe() -> Optional[str]:
+    found = shutil.which("cua-driver")
+    if found and os.path.exists(found):
+        return found
+    if os.path.exists(CUA_EXE_DEFAULT):
+        return CUA_EXE_DEFAULT
+    return None
+
+
+def _is_process_elevated(pid: Optional[int]) -> Optional[bool]:
+    if not pid:
+        return None
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    TOKEN_QUERY = 0x0008
+    TokenElevation = 20
+    k32 = ctypes.windll.kernel32
+    adv = ctypes.windll.advapi32
+    hproc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not hproc:
+        return None
+    try:
+        htok = wintypes.HANDLE()
+        if not adv.OpenProcessToken(hproc, TOKEN_QUERY, ctypes.byref(htok)):
+            return None
+        try:
+            elev = wintypes.DWORD(0)
+            ret = wintypes.DWORD(0)
+            if not adv.GetTokenInformation(htok, TokenElevation, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(ret)):
+                return None
+            return bool(elev.value)
+        finally:
+            k32.CloseHandle(htok)
+    finally:
+        k32.CloseHandle(hproc)
 
 
 class CuaClient:
@@ -377,6 +493,207 @@ class FastGrabber:
             except Exception:
                 pass
         return self.client.capture_client_png(self._tmp_png)
+
+
+class Win32Client:
+    """Zero-dependency native Win32 input/window backend for standalone GitHub Release builds."""
+
+    def __init__(self) -> None:
+        self.pid: Optional[int] = None
+        self.window_id: Optional[int] = None
+        self.window_bounds: Optional[Tuple[int, int, int, int]] = None
+        self.client_origin: Optional[Tuple[int, int]] = None
+        self.chrome_y: int = 0
+        self.transport = "win32"
+        self._sct = mss.MSS()
+        self._elevation_warned = False
+
+    def start(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def __enter__(self) -> "Win32Client":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+    def optimize_driver(self) -> None:
+        return None
+
+    @staticmethod
+    def check_blacklist(x: int, y: int) -> None:
+        CuaClient.check_blacklist(x, y)
+
+    def sync_client_geometry(self) -> None:
+        if self.window_id is None:
+            return
+        try:
+            wl, wt, wr, wb = win32gui.GetWindowRect(self.window_id)
+            ox, oy = win32gui.ClientToScreen(self.window_id, (0, 0))
+            _, _, cw, ch = win32gui.GetClientRect(self.window_id)
+            if wr > wl and wb > wt:
+                self.window_bounds = (int(wl), int(wt), int(wr - wl), int(wb - wt))
+            if cw == CLIENT_W and SUPPORTED_CLIENT_H_RANGE[0] <= ch <= SUPPORTED_CLIENT_H_RANGE[1]:
+                self.client_origin = (int(ox), int(oy))
+                self.chrome_y = max(0, int(oy) - int(wt))
+        except Exception:
+            pass
+
+    def resolve_window(self, title_hint: str = "SilverPalace") -> Tuple[int, int]:
+        matches: List[Tuple[int, int, int, str]] = []
+        hint = title_hint.lower()
+
+        def _enum_cb(hwnd: int, _arg: object) -> bool:
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            title = win32gui.GetWindowText(hwnd) or ""
+            if hint in title.lower():
+                try:
+                    _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                    _, _, cw, ch = win32gui.GetClientRect(hwnd)
+                    score = 1 if (cw >= 1280 and ch >= 720) else 0
+                    matches.append((score, int(pid), int(hwnd), title))
+                except Exception:
+                    pass
+            return True
+
+        win32gui.EnumWindows(_enum_cb, None)
+        if not matches:
+            raise RuntimeError(f"Window matching {title_hint!r} not found")
+        matches.sort(key=lambda x: x[0], reverse=True)
+        _, self.pid, self.window_id, _ = matches[0]
+        self.sync_client_geometry()
+        if not self._elevation_warned:
+            self._elevation_warned = True
+            target_elev = _is_process_elevated(self.pid)
+            self_elev = bool(ctypes.windll.shell32.IsUserAnAdmin())
+            if target_elev and not self_elev:
+                print(
+                    "[warn] 目标游戏窗口正以管理员权限运行，当前进程为普通权限；"
+                    "若点击无效，请右键【以管理员身份运行】本程序。",
+                    file=sys.stderr,
+                )
+        return self.pid, self.window_id
+
+    def is_foreground(self) -> bool:
+        if self.window_id is None:
+            return False
+        try:
+            return int(win32gui.GetForegroundWindow()) == int(self.window_id)
+        except Exception:
+            return False
+
+    def bring_to_front(self, force: bool = False) -> Dict[str, Any]:
+        assert self.window_id is not None
+        if not force and self.is_foreground():
+            return {"skipped": "already_foreground"}
+        last_fg = 0
+        for _ in range(6):
+            try:
+                if win32gui.IsIconic(self.window_id):
+                    win32gui.ShowWindow(self.window_id, win32con.SW_RESTORE)
+                # Gentle foreground unlock via Alt tap when Windows blocks background focus stealing.
+                win32gui.SetForegroundWindow(self.window_id)
+            except Exception:
+                try:
+                    _send_vk(0x12)  # VK_MENU
+                    win32gui.SetForegroundWindow(self.window_id)
+                except Exception:
+                    pass
+            time.sleep(0.12)
+            last_fg = int(win32gui.GetForegroundWindow() or 0)
+            if last_fg == int(self.window_id):
+                self.sync_client_geometry()
+                return {"ok": True, "transport": "win32"}
+            time.sleep(0.2)
+        raise RuntimeError(f"foreground_unavailable: actual foreground HWND 0x{last_fg:x}")
+
+    def ensure_visible(self) -> bool:
+        assert self.window_id is not None
+        if win32gui.IsIconic(self.window_id):
+            win32gui.ShowWindow(self.window_id, win32con.SW_RESTORE)
+            time.sleep(0.25)
+        self.bring_to_front()
+        self.sync_client_geometry()
+        return self.client_origin is not None
+
+    def capture_client_png(self, out_path: str) -> Tuple[np.ndarray, Image.Image]:
+        assert self.window_id is not None
+        self.sync_client_geometry()
+        ox, oy = win32gui.ClientToScreen(self.window_id, (0, 0))
+        _, _, cw, ch = win32gui.GetClientRect(self.window_id)
+        if cw <= 0 or ch <= 0:
+            raise RuntimeError("Target window client area is empty or minimized")
+        shot = self._sct.grab({"left": int(ox), "top": int(oy), "width": int(cw), "height": int(ch)})
+        arr = np.asarray(shot)[:, :, :3][:, :, ::-1].copy()
+        im = Image.fromarray(arr)
+        try:
+            im.save(out_path)
+        except Exception:
+            pass
+        arr_c, im_c, cy = to_client_frame(arr, im)
+        if cy > 0:
+            self.chrome_y = cy
+        return arr_c, im_c
+
+    def call(self, tool: str, args: Dict[str, Any], timeout: float = 20.0) -> Dict[str, Any]:
+        if tool == "press_key":
+            key = str(args.get("key", "")).upper()
+            if len(key) == 1 and "A" <= key <= "Z":
+                self.bring_to_front()
+                time.sleep(0.05)
+                sent = _send_vk(ord(key))
+                if sent == 0:
+                    raise RuntimeError("SendInput press_key failed (check administrator elevation / UIPI)")
+                return {"ok": True, "key": key, "transport": "win32"}
+        raise RuntimeError(f"Unsupported Win32Client call: {tool}")
+
+    def _click_once(self, cx: int, cy: int, hover_ms: int = 55) -> Dict[str, Any]:
+        assert self.window_id is not None
+        self.check_blacklist(cx, cy)
+        if not self.is_foreground():
+            self.bring_to_front(force=True)
+            time.sleep(0.1)
+        self.sync_client_geometry()
+        if self.client_origin is not None:
+            dx, dy = self.client_origin[0] + int(cx), self.client_origin[1] + int(cy)
+        else:
+            ox, oy = win32gui.ClientToScreen(self.window_id, (0, 0))
+            dx, dy = int(ox) + int(cx), int(oy) + int(cy)
+        ctypes.windll.user32.SetCursorPos(dx, dy)
+        if hover_ms > 0:
+            time.sleep(hover_ms / 1000.0)
+        if _send_mouse_flags(_MOUSEEVENTF_LEFTDOWN) == 0:
+            raise RuntimeError("SendInput mouse down failed (check administrator elevation / UIPI)")
+        time.sleep(0.025)
+        _send_mouse_flags(_MOUSEEVENTF_LEFTUP)
+        return {"ok": True, "x": dx, "y": dy, "transport": "win32"}
+
+    def batch_clicks(self, points: List[Tuple[int, int]], delay_ms: int = 55) -> Dict[str, Any]:
+        for cx, cy in points:
+            self.check_blacklist(cx, cy)
+        last_res: Dict[str, Any] = {"ok": True, "executed": 0}
+        for idx, (cx, cy) in enumerate(points):
+            last_res = self._click_once(cx, cy, hover_ms=55)
+            if idx + 1 < len(points) and delay_ms > 0:
+                time.sleep(delay_ms / 1000.0)
+        return last_res
+
+
+def create_input_client(driver_mode: str = "auto", session: str = "game", use_mcp: bool = True):
+    """Select cua-driver when available, or zero-dependency native Win32Client."""
+    mode = (driver_mode or "auto").strip().lower()
+    if mode == "win32":
+        return Win32Client()
+    cua_exe = find_cua_exe()
+    if mode == "cua":
+        return CuaClient(exe=cua_exe or CUA_EXE_DEFAULT, session=session, use_mcp=use_mcp)
+    if cua_exe:
+        return CuaClient(exe=cua_exe, session=session, use_mcp=use_mcp)
+    return Win32Client()
 
     def wait_until_settled(
         self,

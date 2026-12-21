@@ -5,6 +5,7 @@ import os
 import queue
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -13,7 +14,8 @@ from typing import List, Optional, Tuple
 from PIL import Image, ImageOps
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DAEMON_PS1 = os.path.join(SCRIPT_DIR, "win_ocr_daemon.ps1")
+_RESOURCE_DIR = str(getattr(sys, "_MEIPASS", SCRIPT_DIR)) if getattr(sys, "frozen", False) else SCRIPT_DIR
+DAEMON_PS1 = os.path.join(_RESOURCE_DIR, "win_ocr_daemon.ps1")
 
 
 @dataclass(frozen=True)

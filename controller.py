@@ -14,7 +14,7 @@ except Exception:
 
 from campaign import ocr_click_target, run_campaign
 from coords import ui_point
-from driver import CuaClient, FastGrabber, SafetyBlockError
+from driver import FastGrabber, SafetyBlockError, create_input_client, find_cua_exe
 from ocr_backend import create_ocr_backend
 from pilot import ensure_speed_up, inspect_screen, play_current_round
 from shop import advance_from_shop, auto_shop_phase, shop_buy_slot, shop_refresh
@@ -49,6 +49,40 @@ def _apply_state_kv(state: RunState, kvs: List[str]) -> None:
             raise ValueError(f"Unknown state key: {k!r}")
 
 
+def _run_interactive_launcher(args: argparse.Namespace) -> bool:
+    """Friendly one-click entry point when double-clicked with no CLI arguments."""
+    cua_found = bool(find_cua_exe())
+    drv_label = "cua-driver（已检测到）" if (args.driver == "cua" or (args.driver == "auto" and cua_found)) else "原生 Win32（免外部驱动）"
+    print("=" * 56)
+    print("  《红藤秘弈》全自动助手 v5.5（纯本地 / 无大模型）")
+    print(f"  输入后端：{drv_label}")
+    print("  停止方式：随时关闭窗口或按 Ctrl+C")
+    print("=" * 56)
+    print("  [1 / 直接回车] 一键启动全自动推进（保留体力 80）")
+    print("  [2] 仅检查当前游戏画面 (status)")
+    print("  [3] 离线自检 OCR / 模板 / 求解器 (self-test)")
+    print()
+    try:
+        choice = input("请选择 [默认 1]: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    if choice == "3":
+        args.cmd = "self-test"
+        args.image = None
+        return True
+    if choice == "2":
+        args.cmd = "status"
+        return True
+    args.cmd = "run-campaign"
+    args.refresh_budget = 1
+    args.min_stamina = 0
+    args.max_rounds_total = 500
+    args.max_layers = 6
+    args.keep_stamina = 80
+    print("\n准备启动全自动推进，请确保 SilverPalace 游戏窗口已打开（1920x1080 客户区，无置顶窗口遮挡）...")
+    return True
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -60,11 +94,14 @@ def main() -> None:
     parser.add_argument("--log", type=str, default=DEFAULT_LOG_PATH)
     parser.add_argument("--session", type=str, default=f"rv_{os.getpid()}")
     parser.add_argument("--ocr", type=str, choices=["auto", "ppocr", "winrt"], default="auto")
+    parser.add_argument("--driver", type=str, choices=["auto", "cua", "win32"], default="auto", help="Input backend: auto (cua-driver if present, else native Win32), cua, or win32")
     parser.add_argument("--no-mcp", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
 
     sub = parser.add_subparsers(dest="cmd")
     sub.add_parser("status", help="Read current screen, HUD/shop, and recommended plan (zero clicks)")
+    p_stst = sub.add_parser("self-test", help="Verify bundled OCR backend, rank templates, and solver offline")
+    p_stst.add_argument("--image", type=str, default=None, help="Optional PNG path to run OCR & screen check on")
     sub.add_parser("speed-up", help="Toggle [1.0x] -> [2.0x] if needed")
     sub.add_parser("click-blank", help="Click safe blank spot to dismiss banner/settlement")
 
@@ -103,6 +140,9 @@ def main() -> None:
     p_st.add_argument("--upgrade", dest="upgrades", action="append", default=[])
 
     args = parser.parse_args()
+    interactive = (len(sys.argv) == 1)
+    if interactive and not _run_interactive_launcher(args):
+        return
     cmd = args.cmd or "status"
     state = RunState() if (cmd == "state" and args.reset) else load_state(args.state)
 
@@ -116,8 +156,55 @@ def main() -> None:
         emit_json(state.to_dict())
         return
 
-    with CuaClient(session=args.session, use_mcp=not args.no_mcp) as client, create_ocr_backend(args.ocr) as ocr:
-        client.resolve_window("SilverPalace")
+    if cmd == "self-test":
+        from models import Card, ModifierState
+        from solver import decide_move
+        from vision import get_templates, detect_screen
+        import numpy as np
+        from PIL import Image
+        t0 = time.perf_counter()
+        tpls = get_templates()
+        plan = decide_move(
+            [Card("10", "R", 0), Card("10", "S", 1), Card("4", "F", 2), Card("4", "M", 3)],
+            ModifierState(), 0, 500, 3, 2,
+        )
+        with create_ocr_backend(args.ocr) as ocr:
+            if hasattr(ocr, "start"):
+                ocr.start()
+            if args.image:
+                im = Image.open(args.image).convert("RGB")
+                scr = detect_screen(np.asarray(im))
+            else:
+                im = Image.new("RGB", (320, 80), (255, 255, 255))
+                scr = "synthetic"
+            lines = ocr.recognize_image(im, lang="zh") if hasattr(ocr, "recognize_image") else []
+            backend_name = getattr(ocr, "name", args.ocr)
+        emit_json({
+            "status": "ok",
+            "frozen": bool(getattr(sys, "frozen", False)),
+            "ocr_backend": backend_name,
+            "templates_loaded": len(tpls),
+            "solver_sample": f"{plan.hand_name}={int(plan.expected_score)}",
+            "screen": scr,
+            "ocr_lines": len(lines),
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+        })
+        return
+
+    with create_input_client(args.driver, session=args.session, use_mcp=not args.no_mcp) as client, create_ocr_backend(args.ocr) as ocr:
+        while True:
+            try:
+                client.resolve_window("SilverPalace")
+                break
+            except RuntimeError as exc:
+                if not interactive:
+                    raise
+                print(f"[等待] {exc} — 请先打开 SilverPalace 游戏窗口后按回车重试（输入 q 退出）")
+                try:
+                    if input().strip().lower() == "q":
+                        return
+                except (EOFError, KeyboardInterrupt):
+                    return
         client.optimize_driver()
         grabber = FastGrabber(client)
 
@@ -213,4 +300,19 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    _interactive = (len(sys.argv) == 1)
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\n[已停止] 用户手动中断。")
+    except Exception as _exc:
+        if not _interactive:
+            raise
+        import traceback
+        traceback.print_exc()
+    finally:
+        if _interactive:
+            try:
+                input("\n运行结束，按回车键退出...")
+            except (EOFError, KeyboardInterrupt):
+                pass

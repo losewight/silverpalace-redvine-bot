@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -9,7 +10,11 @@ from PIL import Image
 
 from state import RunState
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPT_DIR = (
+    os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
 DEFAULT_LOG_PATH = os.path.join(SCRIPT_DIR, "unattended_log.jsonl")
 SCHEMA_VERSION = 5
 

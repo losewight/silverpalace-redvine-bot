@@ -15,7 +15,7 @@ if SCRIPT_DIR not in sys.path:
 from coords import HUD_ROIS, SHOP_SLOTS, to_client_frame
 from ocr_backend import PPOCRv6Backend, WinOcrBackend
 
-VICTORY_JPG = r"<REDACTED_VICTORY_JPG>"
+VICTORY_JPG = os.environ.get("REDVINE_VICTORY_JPG", "")
 
 
 def _bench_backend(backend, label: str) -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -14,7 +15,11 @@ def _new_run_id() -> str:
 from models import HandTypeStats, ModifierState
 from scoring import ITEM_TO_RULE
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPT_DIR = (
+    os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
 DEFAULT_STATE_PATH = os.path.join(SCRIPT_DIR, "run_state.json")
 
 
