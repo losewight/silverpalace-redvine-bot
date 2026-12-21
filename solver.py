@@ -107,12 +107,13 @@ class _FastHandScorer:
             ev = _R_EVEN[ri]
             fc = _R_FACE[ri]
             kq = _R_KQ[ri]
-            rum = pt + (pt * r_ji if odd else 0) + (pt * r_ou if ev else 0) + (10 * r_ak if fc else 0) + 3 * r_cj + (31 * r_qq if odd else 0)
-            crd_base = 2.0 * r_cj + (6.0 * r_sx if fc else 0.0) + (4.0 * r_oh if ev else 0.0)
-            kq_e = r_jm if kq else 0
+            trig = 1 + (r_ji if odd else 0) + (r_ou if ev else 0) + (r_ak if fc else 0)
+            rum = trig * (pt + 3 * r_cj + (31 * r_qq if odd else 0))
+            crd_base = trig * (2.0 * r_cj + (6.0 * r_sx if fc else 0.0) + (4.0 * r_oh if ev else 0.0))
+            kq_e = trig * r_jm if kq else 0
             for si in range(4):
                 cid = (ri << 2) | si
-                sa = suit_add[si]
+                sa = trig * suit_add[si]
                 c_rumor[cid] = rum
                 c_cred[cid] = crd_base + sa
                 c_kq_exp[cid] = kq_e

@@ -14,8 +14,8 @@ ITEM_TO_RULE: Dict[str, str] = {
     "亲与爱": "qin_yu_ai",            # 同族 ×2 可信度
     "顺与从": "shun_yu_cong",         # 连环 ×3 可信度
     "加冕": "jia_mian",               # K 与 Q ×2 可信度
-    "奇数至上": "ji_shu_zhi_shang",   # 奇数牌额外触发 1 次（保守按基础点数再计）
-    "偶数至上": "ou_shu_zhi_shang",   # 偶数牌额外触发 1 次（保守按基础点数再计）
+    "奇数至上": "ji_shu_zhi_shang",   # 奇数牌额外触发 1 次（联动重触发 Phase 2 单牌效果）
+    "偶数至上": "ou_shu_zhi_shang",   # 偶数牌额外触发 1 次（联动重触发 Phase 2 单牌效果）
     "众者之冠": "zhong_zhe_crown",    # 三条 +12 可信度
     "镜中之冠": "jing_zhong_crown",   # 双发 +10 可信度
     "同乐之冠": "tong_le_crown",      # 同族 +10 可信度
@@ -23,7 +23,7 @@ ITEM_TO_RULE: Dict[str, str] = {
     "三位之冠": "san_wei_crown",      # 三条/三二互证 +80 传闻
     "储君之冠": "chu_jun_crown",      # 每张未强化传闻 +3 传闻 +2 可信度
     "首秀": "shou_xiu",               # 每张人物传闻 +6 可信度
-    "安可": "an_ke",                  # 人物传闻额外触发 1 次（保守 +10 传闻/张）
+    "安可": "an_ke",                  # 人物传闻额外触发 1 次（联动重触发 Phase 2 单牌效果）
     "高等教育": "gao_deng_jiao_yu",   # 打出牌型每 1 级 +15 传闻
     "奇巧之冠": "qi_qiao_crown",      # 每张奇数计分牌 +31 传闻
     "偶合之冠": "ou_he_crown",        # 每张偶数计分牌 +4 可信度
@@ -300,6 +300,52 @@ def _eval_growing_slot_delta(rid: str, hn: str, sc: List[Card], mods: ModifierSt
     return fn(hn, sc, mods, 1)
 
 
+def _eval_card_phase(
+    scoring_cards: List[Card],
+    cp_counts: Dict[str, int],
+) -> Tuple[int, float, float]:
+    """Evaluate Phase 2 per-card scoring with Balatro-style retriggers.
+
+    Retrigger insiders (奇数至上/偶数至上/安可) replay each matching card's entire
+    Phase 2 trigger (base points + all per-card insider effects). Verified live on
+    奇数至上+血蔷之冠 (L5-D3), 偶数至上+血蔷之冠 (L3-D2), and 奇数至上+长风之冠 (L3-D3).
+    """
+    r_ji = cp_counts.get("ji_shu_zhi_shang", 0)
+    r_ou = cp_counts.get("ou_shu_zhi_shang", 0)
+    r_ak = cp_counts.get("an_ke", 0)
+    r_cj = cp_counts.get("chu_jun_crown", 0)
+    r_sx = cp_counts.get("shou_xiu", 0)
+    r_jm = cp_counts.get("jia_mian", 0)
+    r_qq = cp_counts.get("qi_qiao_crown", 0)
+    r_oh = cp_counts.get("ou_he_crown", 0)
+    suit_add = {
+        "R": 3.0 * cp_counts.get("xue_qiang_crown", 0),
+        "S": 3.0 * cp_counts.get("shuang_xue_crown", 0),
+        "F": 3.0 * cp_counts.get("chang_feng_crown", 0),
+        "M": 3.0 * cp_counts.get("jin_yue_crown", 0),
+    }
+
+    rumor_add = 0
+    cred_add = 0.0
+    kq_exp = 0
+    for c in scoring_cards:
+        odd = c.rank in _ODD_RANKS
+        even = c.rank in _EVEN_RANKS
+        face = c.rank in _FACE_RANKS
+        trig = 1 + (r_ji if odd else 0) + (r_ou if even else 0) + (r_ak if face else 0)
+        rumor_add += trig * (c.points + 3 * r_cj + (31 * r_qq if odd else 0))
+        cred_add += trig * (
+            2.0 * r_cj
+            + (6.0 * r_sx if face else 0.0)
+            + (4.0 * r_oh if even else 0.0)
+            + suit_add.get(c.suit, 0.0)
+        )
+        if r_jm and c.rank in ("K", "Q"):
+            kq_exp += trig * r_jm
+    cred_mult = (2.0 ** kq_exp) if kq_exp else 1.0
+    return rumor_add, cred_add, cred_mult
+
+
 def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None = None) -> HandEval:
     hand_name, scoring_cards = classify_hand(cards)
     st = mods.hand_levels[hand_name]
@@ -310,24 +356,18 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
     qiong_tu_active = (discards_left is not None and discards_left >= 2)
     distinct_scoring = len(scoring_cards) >= 2 and len({c.rank for c in scoring_cards}) == len(scoring_cards)
 
-    card_pts = sum(c.points for c in scoring_cards)
     slots = mods.insider_slots or []
     if slots:
         # Exact Balatro-style 3-phase ordering (verified live 2026-12-20 19:32..19:39):
-        # Phase 1: Base hand -> Phase 2: Scoring cards + CARD_PHASE_RULES -> Phase 3: Insider slots L->R.
-        rumor_total = st.base_rumor + card_pts
-        cred = float(st.base_cred)
-        card_cred_mult = 1.0
+        # Phase 1: Base hand -> Phase 2: Scoring cards + CARD_PHASE_RULES (with retriggers) -> Phase 3: Insider slots L->R.
+        cp_counts: Dict[str, int] = {}
         for slot in slots:
             rid = slot.get("rule")
             if rid in CARD_PHASE_RULES:
-                fn = MODIFIER_RULES.get(rid)
-                if fn is not None:
-                    dr, dc, cm = fn(hand_name, scoring_cards, mods, 1)
-                    rumor_total += dr
-                    cred += dc
-                    card_cred_mult *= cm
-        cred *= card_cred_mult
+                cp_counts[rid] = cp_counts.get(rid, 0) + 1
+        cp_rumor, cp_cred, cp_mult = _eval_card_phase(scoring_cards, cp_counts)
+        rumor_total = st.base_rumor + cp_rumor
+        cred = (float(st.base_cred) + cp_cred) * cp_mult
 
         seen_growth: Dict[str, int] = {}
         flag_applied = set()
@@ -394,11 +434,14 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
         if mods.mutual_exclusion and distinct_scoring:
             rumor_bonus += 60
 
-        rule_rumor = 0
-        rule_cred_add = 0.0
-        rule_cred_mult = 1.0
-        for rid, cnt in (mods.owned_rules or {}).items():
-            if cnt <= 0:
+        owned = mods.owned_rules or {}
+        cp_counts = {k: int(v) for k, v in owned.items() if int(v) > 0 and k in CARD_PHASE_RULES}
+        cp_rumor, cp_cred, cp_mult = _eval_card_phase(scoring_cards, cp_counts)
+        rule_rumor = cp_rumor
+        rule_cred_add = cp_cred
+        rule_cred_mult = cp_mult
+        for rid, cnt in owned.items():
+            if cnt <= 0 or rid in CARD_PHASE_RULES:
                 continue
             if rid == "qiong_tu_crown":
                 if qiong_tu_active:
@@ -412,7 +455,7 @@ def score_hand(cards: List[Card], mods: ModifierState, discards_left: int | None
             rule_cred_add += dc
             rule_cred_mult *= cm
 
-        rumor_total = st.base_rumor + card_pts + rumor_bonus + rule_rumor
+        rumor_total = st.base_rumor + rumor_bonus + rule_rumor
 
         # Conservative ordering: multiply base_cred before flat insider cred additions (prevents overestimating lethals)
         cred = float(st.base_cred) * rule_cred_mult

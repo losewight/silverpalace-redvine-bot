@@ -76,10 +76,10 @@ def check_rules_and_state() -> None:
     ev_cj = score_hand([Card("10", "R"), Card("10", "S")], m_cj)
     assert ev_cj.rumor_total == 30 + 20 + 6 and ev_cj.cred_total == 2.0 + 4.0, ev_cj
 
-    # 首秀 (+6 cred per face card) & 安可 (+10 rumor conservative per face card)
+    # 首秀 (+6 cred per face card) & 安可 (retriggers face cards' full Phase 2 trigger)
     m_face = ModifierState(owned_rules={"shou_xiu": 1, "an_ke": 1})
     ev_face = score_hand([Card("K", "R"), Card("K", "S")], m_face)
-    assert ev_face.rumor_total == 30 + 20 + 20 and ev_face.cred_total == 2.0 + 12.0, ev_face
+    assert ev_face.rumor_total == 30 + 20 + 20 and ev_face.cred_total == 2.0 + 24.0, ev_face
 
     # 高等教育 (+15 rumor * hand level)
     m_gd = ModifierState(owned_rules={"gao_deng_jiao_yu": 1})
@@ -417,7 +417,51 @@ def check_v5_optimizations() -> None:
     decide_move(dup_hand, ModifierState(owned_rules={"shun_yu_cong": 1}), 0, 5000, 3, 3, DeckTracker())
     mc_ms = (time.perf_counter() - t0) * 1000
     assert mc_ms < 25.0, f"Optimized MC too slow: {mc_ms:.1f} ms"
-    print(f"  [PASS] 白银生长/愉悦槽位/穷途之冠悬崖/成长型知情者/200组fast-eval零误差/启发式修复/免费滤牌 | MC={mc_ms:.1f}ms")
+    # 6i. Retrigger insiders (奇数至上/偶数至上/安可) replay full Phase 2 per-card effects
+    # Live replay L5-D3 (7836/7853/7870/7874): ['奇数至上'(狡猾+10), '承继之冠', '流淌之冠', '血蔷之冠']
+    st_rt = RunState()
+    st_rt.apply_purchase("奇数至上", "insider", edition_cred=10)
+    st_rt.apply_purchase("承继之冠", "insider")
+    st_rt.apply_purchase("流淌之冠", "insider")
+    st_rt.apply_purchase("血蔷之冠", "insider")
+    st_rt.modifiers.hand_levels["连环"].base_rumor = 130
+    st_rt.modifiers.hand_levels["连环"].base_cred = 13
+    rt_cases = [
+        ([Card("9", "R"), Card("8", "R"), Card("7", "M"), Card("6", "M"), Card("5", "R")], 12300),  # 7836: 246*50 (+6 cred)
+        ([Card("A", "R"), Card("K", "R"), Card("Q", "M"), Card("J", "R"), Card("10", "M")], 11844), # 7853: 252*47 (+3 cred)
+        ([Card("7", "M"), Card("6", "M"), Card("5", "R"), Card("4", "R"), Card("3", "M")], 10120), # 7870: 230*44 (+3 cred)
+        ([Card("K", "R"), Card("Q", "R"), Card("J", "S"), Card("10", "R"), Card("9", "R")], 12400), # 7874: 248*50 (+3 cred)
+    ]
+    for cs, want in rt_cases:
+        ev_r = score_hand(cs, st_rt.modifiers)
+        fast_r = _FastHandScorer(st_rt.modifiers).best_score([_card_to_cid(c) for c in cs])
+        assert ev_r.score == want and fast_r == want, (cs, ev_r, fast_r, want)
+    # Also verify legacy (no insider_slots) path matches exact live replay
+    m_rt_leg = RunState.from_dict(st_rt.to_dict()).modifiers
+    m_rt_leg.insider_slots = []
+    for cs, want in rt_cases:
+        assert score_hand(cs, m_rt_leg).score == want
+        assert _FastHandScorer(m_rt_leg).best_score([_card_to_cid(c) for c in cs]) == want
+    # Live replay L3-D2 (5734): 偶数至上 + 血蔷之冠 on 同族 10R 9R 6R 5R 3R => 114*30 = 3420 (+6 cred from 10R,6R)
+    st_ev = RunState()
+    st_ev.apply_purchase("偶数至上", "insider")
+    st_ev.apply_purchase("血蔷之冠", "insider")
+    st_ev.modifiers.hand_levels["同族"].base_rumor = 65
+    st_ev.modifiers.hand_levels["同族"].base_cred = 9
+    cs_5734 = [Card("10", "R"), Card("9", "R"), Card("6", "R"), Card("5", "R"), Card("3", "R")]
+    ev_5734 = score_hand(cs_5734, st_ev.modifiers)
+    assert ev_5734.cred_total == 30.0 and ev_5734.score == 3420, ev_5734
+    assert _FastHandScorer(st_ev.modifiers).best_score([_card_to_cid(c) for c in cs_5734]) == 3420
+    # 偶数至上 + 偶合之冠 & 安可 + 加冕 + 首秀 parity check
+    m_ev_oh = ModifierState(owned_rules={"ou_shu_zhi_shang": 1, "ou_he_crown": 1})
+    ev_oh = score_hand([Card("8", "R"), Card("8", "S")], m_ev_oh)
+    assert ev_oh.rumor_total == 30 + 32 and ev_oh.cred_total == 2.0 + 16.0, ev_oh
+    assert _FastHandScorer(m_ev_oh).best_score([_card_to_cid(Card("8", "R")), _card_to_cid(Card("8", "S"))]) == ev_oh.score
+    m_ak_jm = ModifierState(owned_rules={"an_ke": 1, "jia_mian": 1, "shou_xiu": 1})
+    ev_ak_jm = score_hand([Card("K", "R"), Card("K", "S")], m_ak_jm)
+    assert ev_ak_jm.rumor_total == 30 + 40 and ev_ak_jm.cred_total == 2.0 * (2 ** 4) + 24.0, ev_ak_jm
+    assert _FastHandScorer(m_ak_jm).best_score([_card_to_cid(Card("K", "R")), _card_to_cid(Card("K", "S"))]) == ev_ak_jm.score
+    print(f"  [PASS] 白银生长/愉悦槽位/穷途之冠悬崖/成长型知情者/200组fast-eval零误差/启发式修复/免费滤牌/重触发联动 | MC={mc_ms:.1f}ms")
 
 
 if __name__ == "__main__":
