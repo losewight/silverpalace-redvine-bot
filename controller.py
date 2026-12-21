@@ -59,7 +59,7 @@ def _run_interactive_launcher(args: argparse.Namespace) -> bool:
     print("  权限提示：请右键【以管理员身份运行】以防游戏拦截点击")
     print("  停止方式：随时关闭窗口或按 Ctrl+C")
     print("=" * 56)
-    print("  [1 / 直接回车] 一键启动全自动推进（保留体力 80）")
+    print("  [1 / 直接回车] 启动全自动推进（可设定保留体力）")
     print("  [2] 仅检查当前游戏画面 (status)")
     print("  [3] 离线自检 OCR / 模板 / 求解器 (self-test)")
     print()
@@ -74,13 +74,31 @@ def _run_interactive_launcher(args: argparse.Namespace) -> bool:
     if choice == "2":
         args.cmd = "status"
         return True
+    keep_stamina = 300
+    while True:
+        try:
+            raw_keep = input("请输入保留体力数（输入 300 默认不领取）[默认 300]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return False
+        if not raw_keep:
+            break
+        try:
+            val = int(raw_keep)
+            if val < 0:
+                raise ValueError
+            keep_stamina = val
+            break
+        except ValueError:
+            print("  请输入非负整数（如 0、80、300），或直接回车使用默认 300。")
     args.cmd = "run-campaign"
     args.refresh_budget = 1
     args.min_stamina = 0
     args.max_rounds_total = 500
     args.max_layers = 6
-    args.keep_stamina = 80
-    print("\n准备启动全自动推进，请确保 SilverPalace 游戏窗口已打开（1920x1080 客户区，无置顶窗口遮挡）...")
+    args.keep_stamina = keep_stamina
+    keep_desc = "默认不领取奖励" if keep_stamina >= 300 else f"领奖时至少保留 {keep_stamina} 体力"
+    print(f"\n已设定保留体力：{keep_stamina}（{keep_desc}）")
+    print("准备启动全自动推进，请确保 SilverPalace 游戏窗口已打开（1920x1080 客户区，无置顶窗口遮挡）...")
     return True
 
 
