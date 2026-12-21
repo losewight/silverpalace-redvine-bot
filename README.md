@@ -1,6 +1,6 @@
 # SilverPalace RedVine Bot
 
-《红藤秘弈》（SilverPalace）纯本地视觉自动化工具：**零大模型调用、零 Token 消耗、纯图像识别与模拟点击**。
+《红藤秘弈》（SilverPalace）纯本地视觉自动化工具：**图像识别与模拟点击**。
 
 ## 特性
 
