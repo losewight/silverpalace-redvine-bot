@@ -199,7 +199,7 @@ def main() -> None:
     if cmd == "self-test":
         from models import Card, ModifierState
         from solver import decide_move
-        from vision import get_templates, detect_screen
+        from vision import get_templates
         import numpy as np
         from PIL import Image
         t0 = time.perf_counter()

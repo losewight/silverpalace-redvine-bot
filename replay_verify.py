@@ -847,6 +847,174 @@ def check_v56_kuladi_and_live_replay() -> None:
     print(f"  [PASS] 06 库拉蒂 26M+26F / 节俭 / 苦修 / 同族含对子 / 200组双副牌fast-eval零误差 / 商店过滤 / 实局回放 {replayed}/35")
 
 
+def check_v57_ordered_jump_and_speed() -> None:
+    print("\n=== 9. v5.7 Ordered 加冕 / 跳跃 / Cap Early-Exit / 节俭悬崖 ===")
+    import random
+    from models import RANKS, SUITS
+    from scoring import score_hand
+    from solver import (
+        DeckTracker,
+        _FastHandScorer,
+        _GAME_SUIT_ORDER,
+        _JUMP_ONLY_WINDOWS,
+        _card_to_cid,
+        _jump_matches,
+        _paired_mc_discard,
+        best_play,
+        decide_move,
+    )
+    from state import RunState
+
+    # 9a. Exhaustive _jump_matches over all 13-rank bitmasks 0..8191
+    for mask in range(1 << 13):
+        exp = tuple(w for wm, w in _JUMP_ONLY_WINDOWS if (mask & wm) == wm)
+        assert _jump_matches(mask) == exp, f"mask={mask}: {_jump_matches(mask)} != {exp}"
+
+    # 9b. Exact slot-order 加冕 vectors (成对 K K: base 50*2; 加冕×2 / 首秀+6 / 安可 retrigger).
+    # Ordered Phase 2 gives cred=26 (加冕→首秀) / 44 (首秀→加冕); 安可 retriggers each face card's
+    # full Phase 2 trigger (trig=2, consistent with 7g 群像+上流阶层+首秀+安可), giving
+    # cred=122 / 212 -> 70*122=8540 / 70*212=14840.
+    kk = [Card("K", "R"), Card("K", "S")]
+    for seq, want in (
+        (["加冕", "首秀"], 1300),
+        (["首秀", "加冕"], 2200),
+        (["加冕", "首秀", "安可"], 8540),
+        (["首秀", "加冕", "安可"], 14840),
+    ):
+        st = RunState()
+        for nm in seq:
+            st.apply_purchase(nm, "insider")
+        ev = score_hand(kk, st.modifiers)
+        fv = _FastHandScorer(st.modifiers).best_score([_card_to_cid(c) for c in kk])
+        assert ev.score == want and fv == want, (seq, ev.score, fv, want)
+
+    # 9c. 跳跃 straight & 6-suited jump straight-flush parity
+    st_j = RunState()
+    st_j.apply_purchase("跳跃", "insider")
+    js = [Card("3", "R"), Card("5", "S"), Card("6", "F"), Card("8", "M"), Card("9", "R")]
+    ev_js = score_hand(js, st_j.modifiers)
+    assert ev_js.hand_name == "连环", ev_js
+    assert _FastHandScorer(st_j.modifiers).best_score([_card_to_cid(c) for c in js]) == ev_js.score
+    jsf = [Card("J", "S"), Card("A", "R"), Card("J", "R"), Card("9", "R"),
+           Card("8", "R"), Card("6", "R"), Card("5", "R"), Card("2", "F")]
+    best_jsf, slow_jsf = best_play(jsf, st_j.modifiers, remaining_needed=10**9)
+    fast_jsf = _FastHandScorer(st_j.modifiers).best_score([_card_to_cid(c) for c in jsf])
+    assert slow_jsf.hand_name == "同花顺" and slow_jsf.score == 1380, slow_jsf
+    assert fast_jsf == 1380 == score_hand(best_jsf, st_j.modifiers).score, (fast_jsf, slow_jsf)
+
+    # 9d. 200-hand sorted fuzz on standard & kuladi decks
+    # (加冕 + card-phase knowers + 跳跃 + 同盟 + 苦修 + 双子之冠/镜中之冠)
+    def _sort_hand(hand):
+        hand = sorted(hand, key=lambda c: (-(_card_to_cid(c) >> 2), _GAME_SUIT_ORDER[_card_to_cid(c) & 3]))
+        return [Card(c.rank, c.suit, slot=i) for i, c in enumerate(hand)]
+
+    def _assert_parity_and_cap(hand, mf, dl, pl, tag):
+        cids = [_card_to_cid(c) for c in hand]
+        exact = _FastHandScorer(mf, discards_left=dl, plays_left=pl).best_score(cids)
+        _, slow_ev = best_play(hand, mf, remaining_needed=10**9, discards_left=dl, plays_left=pl)
+        assert exact == slow_ev.score, (tag, exact, slow_ev.score, [str(c) for c in hand])
+        if exact > 0:
+            for cap in (max(1, exact // 2), exact, exact + 1):
+                got = _FastHandScorer(mf, discards_left=dl, plays_left=pl).best_score(cids, cap=cap)
+                assert (got >= cap) == (exact >= cap), (tag, cap, got, exact)
+            assert _FastHandScorer(mf, discards_left=dl, plays_left=pl).best_score(cids, cap=exact + 1) == exact, (tag, exact)
+
+    fuzz_pool = ["加冕", "首秀", "安可", "奇数至上", "偶数至上", "储君之冠", "偶合之冠",
+                 "奇巧之冠", "血蔷之冠", "金月之冠", "霜雪之冠", "长风之冠", "上流阶层",
+                 "跳跃", "同盟", "苦修", "双子之冠", "镜中之冠"]
+    decks = (
+        ("standard", [Card(r, s) for r in RANKS for s in SUITS]),
+        ("kuladi", [Card(r, s) for r in RANKS for s in ("M", "F") for _ in range(2)]),
+    )
+    rng = random.Random(5700)
+    for mode, deck in decks:
+        for it in range(200):
+            st = RunState(deck_mode=mode)
+            mf = st.modifiers
+            for hn in mf.hand_levels:
+                if rng.random() < 0.3:
+                    mf.upgrade(hn, rng.randint(10, 40), rng.randint(2, 5))
+            if rng.random() < 0.7:
+                st.apply_purchase("加冕", "insider")
+            for _k in range(rng.randint(1, 5)):
+                st.apply_purchase(rng.choice(fuzz_pool), "insider",
+                                  edition_cred=(10 if rng.random() < 0.15 else 0),
+                                  edition_rumor=(50 if rng.random() < 0.15 else 0),
+                                  edition_euphoria=(rng.random() < 0.15))
+            if rng.random() < 0.25:
+                mf.insider_slots = []
+            dl = rng.choice([None, 0, 1, 2, 3])
+            pl = rng.choice([1, 2, 3, 4])
+            hand = _sort_hand([Card(c.rank, c.suit) for c in rng.sample(deck, rng.randint(5, 8))])
+            _assert_parity_and_cap(hand, mf, dl, pl, f"{mode}#{it}")
+
+    # Targeted flush-with-pair + 加冕 parity (standard smeared via 同盟 & kuladi duplicate ranks)
+    for tag, mode, raw, items in (
+        ("std 同盟 flush+pair+加冕", "standard",
+         [Card("K", "R"), Card("K", "M"), Card("Q", "M"), Card("9", "R"), Card("5", "M")],
+         ["加冕", "首秀", "同盟", "双子之冠", "镜中之冠"]),
+        ("kuladi flush+pair+加冕", "kuladi",
+         [Card("K", "M"), Card("K", "M"), Card("Q", "M"), Card("9", "M"), Card("5", "M")],
+         ["加冕", "首秀", "安可", "双子之冠", "镜中之冠"]),
+    ):
+        st = RunState(deck_mode=mode)
+        for nm in items:
+            st.apply_purchase(nm, "insider")
+        hand = _sort_hand(raw)
+        ev = score_hand(hand, st.modifiers)
+        assert ev.hand_name == "同族", (tag, ev)
+        _assert_parity_and_cap(hand, st.modifiers, None, None, tag)
+
+    # 9e. Strict win cap: tie score == remaining_needed must NOT count as 100% hit
+    class _StubDeck:
+        def __init__(self, cards):
+            self._cards = cards
+        def remaining(self):
+            return list(self._cards)
+
+    tie_hand = [Card("10", "R", slot=0), Card("10", "S", slot=1), Card("2", "F", slot=2)]
+    stub_pool = [Card("2", "R"), Card("3", "S"), Card("4", "F"), Card("5", "M"), Card("7", "R")]
+    ran_lo, plan_lo = _paired_mc_discard(
+        tie_hand, ModifierState(), _StubDeck(stub_pool), goal=100.0, cur_score=50,
+        plays_left=1, discards_left=1, remaining_needed=99,
+    )
+    assert ran_lo and plan_lo is not None and "达标率100%" in plan_lo.reason, plan_lo
+    ran_eq, plan_eq = _paired_mc_discard(
+        tie_hand, ModifierState(), _StubDeck(stub_pool), goal=101.0, cur_score=50,
+        plays_left=1, discards_left=1, remaining_needed=100,
+    )
+    assert ran_eq and plan_eq is not None and "达标率0%" in plan_eq.reason, plan_eq
+    tie_hand8 = [
+        Card("10", "R", slot=0), Card("10", "S", slot=1), Card("A", "M", slot=2), Card("K", "M", slot=3),
+        Card("Q", "M", slot=4), Card("7", "F", slot=5), Card("4", "S", slot=6), Card("2", "F", slot=7),
+    ]
+    mv_tie = decide_move(tie_hand8, ModifierState(), 0, 100, plays_left=1, discards_left=0, deck=DeckTracker())
+    assert mv_tie.action == "play" and not mv_tie.is_lethal, mv_tie
+    mv_win = decide_move(tie_hand8, ModifierState(), 0, 99, plays_left=1, discards_left=0, deck=DeckTracker())
+    assert mv_win.is_lethal, mv_win
+
+    # 9f. 节俭 discard cliff: dropping d -> d-1 forfeits 25 rumor on every future play
+    cliff_raw = [("K", "S"), ("10", "M"), ("7", "F"), ("9", "M"), ("4", "R"), ("6", "M"), ("J", "F"), ("Q", "R")]
+    cliff_hand = [Card(r, s, slot=i) for i, (r, s) in enumerate(cliff_raw)]
+    st_no = RunState()
+    st_no.modifiers.hand_levels["成对"].base_rumor = 60
+    st_no.modifiers.hand_levels["成对"].base_cred = 8
+    st_jj = RunState()
+    st_jj.apply_purchase("节俭", "insider")
+    st_jj.modifiers.hand_levels["成对"].base_rumor = 60
+    st_jj.modifiers.hand_levels["成对"].base_cred = 8
+    mv_no = decide_move(cliff_hand, st_no.modifiers, 0, 4000, plays_left=2, discards_left=1, deck=DeckTracker())
+    mv_jj = decide_move(cliff_hand, st_jj.modifiers, 0, 4000, plays_left=2, discards_left=1, deck=DeckTracker())
+    assert mv_no.action == "discard", mv_no
+    assert mv_jj.action == "play", mv_jj
+    cliff2_raw = [("6", "R"), ("7", "S"), ("A", "S"), ("10", "S"), ("2", "M"), ("K", "R"), ("8", "R"), ("Q", "S")]
+    cliff2_hand = [Card(r, s, slot=i) for i, (r, s) in enumerate(cliff2_raw)]
+    mv_cliff = decide_move(cliff2_hand, st_jj.modifiers, 0, 6000, plays_left=3, discards_left=3, deck=DeckTracker())
+    assert mv_cliff.action == "discard" and "节俭折损" in mv_cliff.reason, mv_cliff
+
+    print("  [PASS] 8192掩码跳跃穷举 / 加冕槽位顺序(1300/2200/8540/14840) / 跳跃连环&同花顺1380 / 400组排序fuzz+cap早停零误差 / 严格斩杀上限 / 节俭弃牌悬崖")
+
+
 if __name__ == "__main__":
     check_compile()
     check_rules_and_state()
@@ -856,5 +1024,6 @@ if __name__ == "__main__":
     check_v5_optimizations()
     check_v55_shop_and_insiders()
     check_v56_kuladi_and_live_replay()
+    check_v57_ordered_jump_and_speed()
     check_driver_api_contract()
     print("\n=== ALL REPLAY & UNIT CHECKS PASSED ===")

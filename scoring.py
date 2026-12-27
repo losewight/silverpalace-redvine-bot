@@ -51,6 +51,7 @@ ITEM_TO_RULE: Dict[str, str] = {
     "幸运之冠": "xing_yun_crown",     # 25% 概率提升打出牌型等级
     "节俭": "jie_jian",               # 每有 1 次剩余弃牌次数 +25 传闻（06 库拉蒂 9/9 实测验证）
     "苦修": "ku_xiu",                 # 回合结束剩余弃牌 >=3 永久获得 x0.3 可信度（06 库拉蒂 10/10 实测验证）
+    "跳跃": "tiao_yue",               # 连环/同花顺允许相邻点数最多相隔 1 档
 }
 
 # Rules that trigger during card scoring (Phase 2), BEFORE insider slot phase (Phase 3, incl. 愉悦 x1.5).
@@ -273,7 +274,17 @@ def _is_straight(orders: List[int]) -> bool:
     return uniq == [2, 3, 4, 5, 14]
 
 
-def classify_hand(cards: List[Card], smeared: bool = False) -> Tuple[str, List[Card]]:
+def _is_jump_straight(orders: List[int]) -> bool:
+    """跳跃：五张不同点数、相邻点数最多相隔 1 档（如 3 5 6 8 9）。"""
+    if len(orders) != 5:
+        return False
+    uniq = sorted(set(orders))
+    if len(uniq) != 5:
+        return False
+    return all(1 <= b - a <= 2 for a, b in zip(uniq, uniq[1:]))
+
+
+def classify_hand(cards: List[Card], smeared: bool = False, jump: bool = False) -> Tuple[str, List[Card]]:
     """Classify 1..5 selected cards into game hand name and scoring cards.
 
     Verified against HANDOFF.md §3.3 & §3.4:
@@ -309,6 +320,8 @@ def classify_hand(cards: List[Card], smeared: bool = False) -> Tuple[str, List[C
     if counts_sorted[:2] == [3, 2]:
         return "三二互证", list(cards)
     if is_flush:
+        if jump and _is_jump_straight([c.order for c in cards]):
+            return "同花顺", list(cards)
         return "同族", list(cards)
     if is_straight:
         return "连环", list(cards)
@@ -321,6 +334,8 @@ def classify_hand(cards: List[Card], smeared: bool = False) -> Tuple[str, List[C
     if counts_sorted[0] == 2:
         r2 = next(r for r, cnt in rank_counts.items() if cnt == 2)
         return "成对", [c for c in cards if c.rank == r2]
+    if jump and n == 5 and _is_jump_straight([c.order for c in cards]):
+        return "连环", list(cards)
 
     # 散证: highest card scores? In HANDOFF.md §3.3 only base 10/1 was tested.
     # Conservative fallback: highest single card counts for card points.
@@ -426,6 +441,65 @@ def _eval_card_phase(
     return rumor_add, cred_add, cred_mult
 
 
+def _eval_card_phase_slots(
+    scoring_cards: List[Card],
+    slot_rids: List[str],
+    base_cred: float,
+    all_face: bool = False,
+) -> Tuple[int, float]:
+    """按知情者槽位从左到右逐张结算计分牌阶段，避免早期的加冕×2误乘后方槽位的平加可信度。"""
+    r_ji = sum(1 for r in slot_rids if r == "ji_shu_zhi_shang")
+    r_ou = sum(1 for r in slot_rids if r == "ou_shu_zhi_shang")
+    r_ak = sum(1 for r in slot_rids if r == "an_ke")
+    effect_rids = [
+        r for r in slot_rids
+        if r not in ("ji_shu_zhi_shang", "ou_shu_zhi_shang", "an_ke")
+    ]
+    rumor_add = 0
+    cred = float(base_cred)
+    for c in scoring_cards:
+        odd = c.rank in _ODD_RANKS
+        even = c.rank in _EVEN_RANKS
+        face = all_face or (c.rank in _FACE_RANKS)
+        is_kq = c.rank in ("K", "Q")
+        suit = c.suit
+        trig = 1 + (r_ji if odd else 0) + (r_ou if even else 0) + (r_ak if face else 0)
+        for _ in range(trig):
+            rumor_add += c.points
+            for rid in effect_rids:
+                if rid == "chu_jun_crown":
+                    rumor_add += 3
+                    cred += 2.0
+                elif rid == "ou_he_crown":
+                    if even:
+                        cred += 4.0
+                elif rid == "shou_xiu":
+                    if face:
+                        cred += 6.0
+                elif rid == "shang_liu_jie_ceng":
+                    if face:
+                        rumor_add += 30
+                elif rid == "qi_qiao_crown":
+                    if odd:
+                        rumor_add += 31
+                elif rid == "jia_mian":
+                    if is_kq:
+                        cred *= 2.0
+                elif rid == "xue_qiang_crown":
+                    if suit == "R":
+                        cred += 3.0
+                elif rid == "shuang_xue_crown":
+                    if suit == "S":
+                        cred += 3.0
+                elif rid == "chang_feng_crown":
+                    if suit == "F":
+                        cred += 3.0
+                elif rid == "jin_yue_crown":
+                    if suit == "M":
+                        cred += 3.0
+    return rumor_add, cred
+
+
 def score_hand(
     cards: List[Card],
     mods: ModifierState,
@@ -438,13 +512,15 @@ def score_hand(
         has_tong_meng = "tong_meng" in slot_rules
         has_fu_she = "fu_she" in slot_rules
         has_qun_xiang = "qun_xiang" in slot_rules
+        has_jump = bool(getattr(mods, "jump", False)) or ("tiao_yue" in slot_rules)
     else:
         owned0 = mods.owned_rules or {}
         has_tong_meng = int(owned0.get("tong_meng", 0)) > 0
         has_fu_she = int(owned0.get("fu_she", 0)) > 0
         has_qun_xiang = int(owned0.get("qun_xiang", 0)) > 0
+        has_jump = bool(getattr(mods, "jump", False)) or (int(owned0.get("tiao_yue", 0)) > 0)
 
-    hand_name, scoring_cards = classify_hand(cards, smeared=has_tong_meng)
+    hand_name, scoring_cards = classify_hand(cards, smeared=has_tong_meng, jump=has_jump)
     if has_fu_she:
         scoring_cards = list(cards)
     unscored = max(0, len(cards) - len(scoring_cards))
@@ -459,15 +535,10 @@ def score_hand(
 
     if slots:
         # Exact Balatro-style 3-phase ordering (verified live 2026-12-20 19:32..19:39):
-        # Phase 1: Base hand -> Phase 2: Scoring cards + CARD_PHASE_RULES (with retriggers) -> Phase 3: Insider slots L->R.
-        cp_counts: Dict[str, int] = {}
-        for slot in slots:
-            rid = slot.get("rule")
-            if rid in CARD_PHASE_RULES:
-                cp_counts[rid] = cp_counts.get(rid, 0) + 1
-        cp_rumor, cp_cred, cp_mult = _eval_card_phase(scoring_cards, cp_counts, all_face=has_qun_xiang)
+        # Phase 1: Base hand -> Phase 2: Scoring cards + CARD_PHASE_RULES L->R (with retriggers) -> Phase 3: Insider slots L->R.
+        cp_rids = [sl.get("rule") for sl in slots if sl.get("rule") in CARD_PHASE_RULES]
+        cp_rumor, cred = _eval_card_phase_slots(scoring_cards, cp_rids, float(st.base_cred), all_face=has_qun_xiang)
         rumor_total = st.base_rumor + cp_rumor
-        cred = (float(st.base_cred) + cp_cred) * cp_mult
 
         seen_growth: Dict[str, int] = {}
         flag_applied = set()
