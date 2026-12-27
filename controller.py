@@ -66,7 +66,7 @@ def _run_interactive_launcher(args: argparse.Namespace) -> bool:
     print("  [3] 离线自检 OCR / 模板 / 求解器 (self-test)")
     print()
     try:
-        choice = input("请选择 [默认 1]: ").strip()
+        choice = input("请选择 [默认 1]: ").lstrip("\ufeff").strip()
     except (EOFError, KeyboardInterrupt):
         return False
     if choice == "3":
@@ -79,7 +79,7 @@ def _run_interactive_launcher(args: argparse.Namespace) -> bool:
     keep_stamina = 300
     while True:
         try:
-            raw_keep = input("请输入保留体力数（输入 300 默认不领取）[默认 300]: ").strip()
+            raw_keep = input("请输入保留体力数（输入 300 默认不领取）[默认 300]: ").lstrip("\ufeff").strip()
         except (EOFError, KeyboardInterrupt):
             return False
         if not raw_keep:
@@ -161,6 +161,25 @@ def main() -> None:
     p_st.add_argument("--upgrade", dest="upgrades", action="append", default=[])
 
     args = parser.parse_args()
+    # Resolve relative CLI paths before normalizing CWD away from System32 (e.g. Run as Administrator).
+    if args.state:
+        args.state = os.path.abspath(args.state)
+    if args.log:
+        args.log = os.path.abspath(args.log)
+    if getattr(args, "image", None):
+        args.image = os.path.abspath(args.image)
+    app_dir = (
+        os.path.dirname(os.path.abspath(sys.executable))
+        if getattr(sys, "frozen", False)
+        else os.path.dirname(os.path.abspath(__file__))
+    )
+    try:
+        cur_cwd = os.path.abspath(os.getcwd()).lower()
+        win_dir = os.path.abspath(os.environ.get("WINDIR", r"C:\Windows")).lower()
+        if getattr(sys, "frozen", False) or cur_cwd.startswith(win_dir):
+            os.chdir(app_dir)
+    except OSError:
+        pass
     interactive = (len(sys.argv) == 1)
     if interactive and not _run_interactive_launcher(args):
         return

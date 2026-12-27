@@ -631,6 +631,7 @@ def check_v55_shop_and_insiders() -> None:
 
 def check_driver_api_contract() -> None:
     from driver import CuaClient, FastGrabber, Win32Client
+    from ocr_backend import _resolve_writable_cache_root
     for cls, methods in (
         (FastGrabber, ("grab", "wait_until_settled")),
         (CuaClient, ("resolve_window", "optimize_driver", "ensure_visible", "is_foreground", "bring_to_front", "capture_client_png", "batch_clicks", "call")),
@@ -638,7 +639,9 @@ def check_driver_api_contract() -> None:
     ):
         for m in methods:
             assert hasattr(cls, m) and callable(getattr(cls, m)), f"{cls.__name__} missing {m}()"
-    print("  [PASS] driver API contract (FastGrabber / CuaClient / Win32Client)")
+    cache_root = _resolve_writable_cache_root()
+    assert os.path.isdir(os.path.join(cache_root, "cache", "onnxruntime")), cache_root
+    print("  [PASS] driver API contract & writable ONNX cache root")
 
 
 def check_v56_kuladi_and_live_replay() -> None:

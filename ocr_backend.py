@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import tempfile
 from typing import List, Optional, Tuple
 
@@ -9,6 +10,33 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from ocr_daemon import OcrLine, WinOcrDaemon
+
+SCRIPT_DIR = (
+    os.path.dirname(os.path.abspath(sys.executable))
+    if getattr(sys, "frozen", False)
+    else os.path.dirname(os.path.abspath(__file__))
+)
+
+
+def _resolve_writable_cache_root() -> str:
+    """Return a guaranteed-writable root directory for onnxocr's relative 'cache/onnxruntime' path.
+
+    Prevents PermissionError when launched via 'Run as Administrator' or Scheduled Task
+    where Windows defaults CWD to C:\\Windows\\System32.
+    """
+    candidates = [SCRIPT_DIR, os.path.join(tempfile.gettempdir(), "redvine_auto")]
+    for root in candidates:
+        try:
+            probe_dir = os.path.join(root, "cache", "onnxruntime")
+            os.makedirs(probe_dir, exist_ok=True)
+            probe_file = os.path.join(probe_dir, f".write_test_{os.getpid()}")
+            with open(probe_file, "wb") as f:
+                f.write(b"1")
+            os.remove(probe_file)
+            return root
+        except OSError:
+            continue
+    return tempfile.gettempdir()
 
 
 def _preprocess_crop(
@@ -64,11 +92,24 @@ class PPOCRv6Backend:
         logger.setLevel(logging.WARNING)
         if not logger.handlers:
             logger.addHandler(logging.NullHandler())
-        self._engine = ONNXPaddleOcr(
-            use_angle_cls=self.use_angle_cls,
-            drop_score=self.drop_score,
-            logger=logger,
-        )
+        cache_root = _resolve_writable_cache_root()
+        try:
+            prev_cwd: Optional[str] = os.getcwd()
+        except OSError:
+            prev_cwd = None
+        try:
+            os.chdir(cache_root)
+            self._engine = ONNXPaddleOcr(
+                use_angle_cls=self.use_angle_cls,
+                drop_score=self.drop_score,
+                logger=logger,
+            )
+        finally:
+            if prev_cwd:
+                try:
+                    os.chdir(prev_cwd)
+                except OSError:
+                    pass
 
     def close(self) -> None:
         self._engine = None
