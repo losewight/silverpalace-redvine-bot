@@ -984,6 +984,11 @@ def check_v57_ordered_jump_and_speed() -> None:
         plays_left=1, discards_left=1, remaining_needed=100,
     )
     assert ran_eq and plan_eq is not None and "达标率0%" in plan_eq.reason, plan_eq
+    ran_direct_tie, plan_direct_tie = _paired_mc_discard(
+        tie_hand, ModifierState(), _StubDeck(stub_pool), goal=100.0, cur_score=50,
+        plays_left=1, discards_left=1, remaining_needed=100,
+    )
+    assert ran_direct_tie and plan_direct_tie is not None and "达标率0%" in plan_direct_tie.reason, plan_direct_tie
     tie_hand8 = [
         Card("10", "R", slot=0), Card("10", "S", slot=1), Card("A", "M", slot=2), Card("K", "M", slot=3),
         Card("Q", "M", slot=4), Card("7", "F", slot=5), Card("4", "S", slot=6), Card("2", "F", slot=7),
@@ -1012,7 +1017,25 @@ def check_v57_ordered_jump_and_speed() -> None:
     mv_cliff = decide_move(cliff2_hand, st_jj.modifiers, 0, 6000, plays_left=3, discards_left=3, deck=DeckTracker())
     assert mv_cliff.action == "discard" and "节俭折损" in mv_cliff.reason, mv_cliff
 
-    print("  [PASS] 8192掩码跳跃穷举 / 加冕槽位顺序(1300/2200/8540/14840) / 跳跃连环&同花顺1380 / 400组排序fuzz+cap早停零误差 / 严格斩杀上限 / 节俭弃牌悬崖")
+    # 9g. Unsorted ordered general path (加冕) & zero-alloc exact mode (辐射/弃子/孤行) parity
+    dup_unsorted = [Card("K", "M", slot=0), Card("Q", "M", slot=1), Card("K", "M", slot=2),
+                    Card("9", "M", slot=3), Card("Q", "M", slot=4)]
+    st_dup = RunState(deck_mode="kuladi")
+    for nm in ("加冕", "金月之冠", "长风之冠", "双子之冠", "首秀", "镜中之冠"):
+        st_dup.apply_purchase(nm, "insider")
+    _assert_parity_and_cap(dup_unsorted, st_dup.modifiers, None, None, "kuladi_dup_unsorted")
+    exact_pool = ["辐射", "弃子之冠", "孤行之冠", "加冕", "跳跃", "群像", "同盟", "血蔷之冠", "金月之冠", "二进之冠", "饱和集"]
+    rng_ex = random.Random(5709)
+    for mode, deck in decks:
+        for it in range(120):
+            st_e = RunState(deck_mode=mode)
+            st_e.apply_purchase(rng_ex.choice(["辐射", "弃子之冠", "孤行之冠", "加冕"]), "insider")
+            for _k in range(rng_ex.randint(1, 4)):
+                st_e.apply_purchase(rng_ex.choice(exact_pool), "insider")
+            hand = [Card(c.rank, c.suit, slot=i) for i, c in enumerate(rng_ex.sample(deck, rng_ex.randint(5, 10)))]
+            _assert_parity_and_cap(hand, st_e.modifiers, rng_ex.choice([None, 0, 1, 2]), rng_ex.choice([1, 2, 3]), f"ex_{mode}#{it}")
+
+    print("  [PASS] 8192掩码跳跃穷举 / 加冕槽位顺序(1300/2200/8540/14840) / 跳跃连环&同花顺1380 / 400组排序fuzz+240组乱序&exact fuzz+cap早停零误差 / 严格斩杀上限(含直调) / 节俭弃牌悬崖")
 
 
 if __name__ == "__main__":
