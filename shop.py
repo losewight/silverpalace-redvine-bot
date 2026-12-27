@@ -67,9 +67,10 @@ def _score_lager_item(it: Any, state: RunState) -> int:
     has_trips_build = bool(rules.get("san_wei_crown") or rules.get("zhong_zhe_crown"))
     has_pair_build = bool(m.twin_crown or rules.get("shuang_zi_crown") or rules.get("shuang_she_crown") or rules.get("er_jin_crown"))
 
+    is_kuladi = (state.deck_mode == "kuladi")
     is_build_target = (
         (has_straight_build and hname in ("连环", "同花顺"))
-        or (has_flush_build and hname in ("同族", "同花顺"))
+        or ((has_flush_build or is_kuladi) and hname in ("同族", "同花顺"))
         or (has_tp_build and hname in ("双发", "三二互证"))
         or (has_trips_build and hname in ("三条", "三二互证"))
         or (has_pair_build and hname in ("成对", "双发"))
@@ -85,6 +86,20 @@ def _score_lager_item(it: Any, state: RunState) -> int:
         return 0
 
     freq = _HAND_BASE_FREQ.get(hname, 0.05)
+    if is_kuladi:
+        # 06 库拉蒂 (26M+26F) live telemetry: 同族 accounted for 52.7% (39/74) of played hands.
+        kuladi_freq = {
+            "同族": 0.45,
+            "成对": 0.16,
+            "双发": 0.12,
+            "连环": 0.10,
+            "三二互证": 0.10,
+            "同花顺": 0.06,
+            "三条": 0.03,
+            "四条": 0.02,
+            "散证": 0.02,
+        }
+        freq = kuladi_freq.get(hname, freq)
     if state.no_face and hname in ("成对", "双发", "三二互证", "四条"):
         freq *= 1.15
     if has_straight_build:
@@ -139,6 +154,8 @@ def pick_auto_shop_item(items: List[Any], state: RunState) -> Optional[Any]:
     has_splash = bool(rules.get("fu_she"))
     has_face_rule = bool(rules.get("shou_xiu") or rules.get("an_ke") or rules.get("shang_liu_jie_ceng") or rules.get("jia_mian"))
     has_qun_xiang = bool(rules.get("qun_xiang"))
+    has_discard_keep_build = bool(rules.get("ku_xiu") or rules.get("qiong_tu_crown") or rules.get("jie_jian"))
+    is_kuladi = (state.deck_mode == "kuladi")
     best = None
     best_prio = 0
     for it in items:
@@ -153,6 +170,13 @@ def pick_auto_shop_item(items: List[Any], state: RunState) -> Optional[Any]:
             continue
         if state.no_face and it.name == "群像" and not has_face_rule:
             continue
+        if is_kuladi and it.name in ("血蔷之冠", "霜雪之冠", "同盟"):
+            # 06 库拉蒂 (26M+26F) has zero R/S cards, and 同盟 (R=M, S=F) keeps M and F separate.
+            continue
+        if it.name == "苦修" and state.round >= max(2, state.round_total - 1):
+            desc_kx = getattr(it, "raw_text", "")
+            if not any(ed in desc_kx for ed in ("恐惧", "狡猾", "狂热", "愉悦", "怵悦")):
+                continue
         # Mutual exclusion: 辐射 scores every played card, disabling 弃子之冠 / 孤行之冠.
         if it.name == "辐射" and has_unscored_build:
             continue
@@ -183,6 +207,19 @@ def pick_auto_shop_item(items: List[Any], state: RunState) -> Optional[Any]:
                 prio += 12
             if (has_face_rule or has_qun_xiang) and it.name in ("首秀", "安可", "加冕", "上流阶层", "群像"):
                 prio += 14
+            if it.name == "苦修" and state.round <= 8:
+                prio += 8
+            if has_discard_keep_build and it.name == "挑剔":
+                prio += 16
+            if has_discard_keep_build and it.name in ("苦修", "节俭", "穷途之冠"):
+                prio += 10
+            if is_kuladi:
+                if it.name in ("金月之冠", "长风之冠"):
+                    prio += 16
+                elif it.name in ("血亲之冠", "同乐之冠", "亲与爱"):
+                    prio += 14
+                elif it.name in ("双子之冠", "孪生之冠", "双射之冠"):
+                    prio += 10
             if it.name == "职业酒客" and state.round <= 6:
                 prio += 14
             if meta.get("kind") == "insider":

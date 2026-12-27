@@ -49,6 +49,8 @@ ITEM_TO_RULE: Dict[str, str] = {
     "特权": "te_quan",                # 手牌上限 +1
     "职业酒客": "zhi_ye_jiu_ke",      # 饮用拉格汽水回合末产线索
     "幸运之冠": "xing_yun_crown",     # 25% 概率提升打出牌型等级
+    "节俭": "jie_jian",               # 每有 1 次剩余弃牌次数 +25 传闻（06 库拉蒂 9/9 实测验证）
+    "苦修": "ku_xiu",                 # 回合结束剩余弃牌 >=3 永久获得 x0.3 可信度（06 库拉蒂 10/10 实测验证）
 }
 
 # Rules that trigger during card scoring (Phase 2), BEFORE insider slot phase (Phase 3, incl. 愉悦 x1.5).
@@ -74,6 +76,24 @@ _PAIR_HANDS = frozenset({"成对", "双发", "三条", "三二互证", "四条"}
 _TWO_PAIR_HANDS = frozenset({"双发", "三二互证"})  # 实测 6034/6045/6055/7413(镜中之冠) 与 6614(默契之冠)
 _FLUSH_HANDS = frozenset({"同族", "同花顺"})
 _STRAIGHT_HANDS = frozenset({"连环", "同花顺"})
+
+
+def hand_contains_pair(hand_name: str, scoring_cards: List[Card]) -> bool:
+    """True when hand contains a Pair — including 06 库拉蒂 two-copy Flushes with duplicate ranks (live L998/L1183/L1196)."""
+    if hand_name in _PAIR_HANDS:
+        return True
+    if hand_name == "同族" and len(scoring_cards) >= 2:
+        return max(Counter(c.rank for c in scoring_cards).values()) >= 2
+    return False
+
+
+def hand_contains_two_pair(hand_name: str, scoring_cards: List[Card]) -> bool:
+    """True when hand contains Two Pair (双发/三二互证, or 06 库拉蒂 Flush with two distinct pairs); excludes 成对 & 四条."""
+    if hand_name in _TWO_PAIR_HANDS:
+        return True
+    if hand_name == "同族" and len(scoring_cards) >= 4:
+        return sum(1 for v in Counter(c.rank for c in scoring_cards).values() if v >= 2) >= 2
+    return False
 
 # Each rule receives (hand_name, scoring_cards, mods, count) and returns (rumor_add, cred_add, cred_mult).
 RuleFn = Callable[[str, List[Card], ModifierState, int], Tuple[int, float, float]]
@@ -137,7 +157,7 @@ def _rule_zhong_zhe(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> T
 
 
 def _rule_jing_zhong(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
-    return (0, 10.0 * cnt, 1.0) if hn in _TWO_PAIR_HANDS else (0, 0.0, 1.0)
+    return (0, 10.0 * cnt, 1.0) if hand_contains_two_pair(hn, sc) else (0, 0.0, 1.0)
 
 
 def _rule_tong_le(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
@@ -174,7 +194,7 @@ def _rule_bao_he(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tupl
 def _rule_shuang_she(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
     # Permanent growing insider (verified live 19:24..19:28): +8 cred per pair-type hand, always applied.
     stack = int(mods.rule_stacks.get("shuang_she_crown", 0))
-    cur = stack + (8 * cnt if hn in _PAIR_HANDS else 0)
+    cur = stack + (8 * cnt if hand_contains_pair(hn, sc) else 0)
     return (0, float(cur), 1.0)
 
 
@@ -190,7 +210,7 @@ def _rule_er_jin(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tupl
 
 
 def _rule_shuang_zi(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
-    return (0, 8.0 * cnt, 1.0) if hn in ("成对", "双发", "三条", "三二互证", "四条") else (0, 0.0, 1.0)
+    return (0, 8.0 * cnt, 1.0) if hand_contains_pair(hn, sc) else (0, 0.0, 1.0)
 
 
 def _rule_shang_liu(hn: str, sc: List[Card], mods: ModifierState, cnt: int) -> Tuple[int, float, float]:
@@ -327,7 +347,12 @@ def _eval_growing_slot_delta(
         first = seen_growth.get(rid, 0) == 0
         seen_growth[rid] = seen_growth.get(rid, 0) + 1
         base = int(mods.rule_stacks.get(rid, 0)) if first else 0
-        return (0, float(base + (8 if hn in _PAIR_HANDS else 0)), 1.0)
+        return (0, float(base + (8 if hand_contains_pair(hn, sc) else 0)), 1.0)
+    if rid == "ku_xiu":
+        first = seen_growth.get(rid, 0) == 0
+        seen_growth[rid] = seen_growth.get(rid, 0) + 1
+        stacks = int(mods.rule_stacks.get(rid, 0)) if first else 0
+        return (0, 0.0, round(1.0 + 0.3 * stacks, 4) if stacks > 0 else 1.0)
     if rid == "jie_lv_crown":
         first = seen_growth.get(rid, 0) == 0
         seen_growth[rid] = seen_growth.get(rid, 0) + 1
@@ -426,8 +451,8 @@ def score_hand(
     st = mods.hand_levels[hand_name]
 
     has_flush_type = hand_name in _FLUSH_HANDS
-    has_pair_type = hand_name in _PAIR_HANDS
-    has_two_pair_type = hand_name in _TWO_PAIR_HANDS
+    has_pair_type = hand_contains_pair(hand_name, scoring_cards)
+    has_two_pair_type = hand_contains_two_pair(hand_name, scoring_cards)
     has_straight_type = hand_name in _STRAIGHT_HANDS
     qiong_tu_active = (discards_left is not None and discards_left >= 2)
     distinct_scoring = len(scoring_cards) >= 2 and len({c.rank for c in scoring_cards}) == len(scoring_cards)
@@ -470,6 +495,9 @@ def score_hand(
             elif rid == "qiong_tu_crown":
                 if qiong_tu_active:
                     cred += 15.0
+            elif rid == "jie_jian":
+                if discards_left is not None and discards_left > 0:
+                    rumor_total += 25 * discards_left
             elif rid and rid not in CARD_PHASE_RULES:
                 dr, dc, cm = _eval_growing_slot_delta(
                     rid, hand_name, scoring_cards, mods, seen_growth,
@@ -524,6 +552,15 @@ def score_hand(
             if rid == "qiong_tu_crown":
                 if qiong_tu_active:
                     rule_cred_add += 15.0 * cnt
+                continue
+            if rid == "jie_jian":
+                if discards_left is not None and discards_left > 0:
+                    rule_rumor += 25 * discards_left * cnt
+                continue
+            if rid == "ku_xiu":
+                stacks = int(mods.rule_stacks.get("ku_xiu", 0))
+                if stacks > 0:
+                    rule_cred_mult *= round(1.0 + 0.3 * stacks, 4)
                 continue
             if rid == "zui_hou_yi_zhan":
                 if plays_left == 1:

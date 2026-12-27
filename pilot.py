@@ -8,7 +8,7 @@ from PIL import Image
 
 from coords import HUD_ROIS, dy_bot, dy_mid, shift_box, slot_click_point, ui_point
 from driver import CuaClient, FastGrabber
-from scoring import classify_hand, score_hand
+from scoring import classify_hand, hand_contains_pair, hand_contains_two_pair, score_hand
 from solver import DeckTracker, decide_move
 from state import RunState
 from telemetry import append_event_log, dump_anomaly
@@ -140,9 +140,29 @@ def select_and_verify(
 
 
 def build_deck_tracker(state: RunState) -> DeckTracker:
-    dt = DeckTracker(no_face=state.no_face)
-    dt.seen = {(r, s) for r, s in state.deck_seen}
+    dt = DeckTracker(no_face=state.no_face, deck_mode=state.deck_mode)
+    if state.deck_used:
+        dt.mark_consumed(state.deck_used)
+    if state.deck_mode != "kuladi" and state.deck_seen:
+        dt.seen = {(r, s) for r, s in state.deck_seen}
     return dt
+
+
+def _commit_round_end_once(state: RunState, log_path: Optional[str]) -> None:
+    if state.round_end_committed == state.round:
+        return
+    prev_kx = int(state.modifiers.rule_stacks.get("ku_xiu", 0))
+    state.modifiers.commit_round_end(state.discards_left)
+    state.round_end_committed = state.round
+    new_kx = int(state.modifiers.rule_stacks.get("ku_xiu", 0))
+    if new_kx > prev_kx:
+        append_event_log(log_path, {
+            "event": "ku_xiu_grown",
+            "round": state.round,
+            "discards_left": state.discards_left,
+            "stacks": new_kx,
+            "mult": round(1.0 + 0.3 * new_kx, 4),
+        })
 
 
 def inspect_screen(
@@ -162,6 +182,7 @@ def inspect_screen(
         "chrome_y": grabber.client.chrome_y,
         "screen": screen,
         "difficulty": state.difficulty,
+        "deck_mode": state.deck_mode,
         "state_round": state.round,
         "discards_left": state.discards_left,
         "insiders": state.modifiers.insider_count,
@@ -242,10 +263,14 @@ def play_current_round(
         if screen == "settlement":
             rich, rlines = classify_screen_rich(arr, im, ocr, skip_pixel=True)
             if rich in ("defeat", "reward", "char_select", "stage_select"):
+                if rich == "reward":
+                    _commit_round_end_once(state, log_path)
                 append_event_log(log_path, {"event": f"round_ended_{rich}", "round": state.round, "actions": len(actions_done)})
                 return {"status": f"screen_{rich}", "round": state.round, "actions": actions_done}
             rtxt = "".join(getattr(ln, "compact", "") for ln in rlines)
             if any(k in rtxt for k in ("红藤尽头", "竞秘成功", "胜利奖励", "内幕交换", "确定")) or ("结算" in rtxt and "回合" in rtxt):
+                if any(k in rtxt for k in ("红藤尽头", "竞秘成功", "胜利奖励")):
+                    _commit_round_end_once(state, log_path)
                 append_event_log(log_path, {"event": "round_ended_settlement", "round": state.round, "actions": len(actions_done)})
                 return {"status": "screen_settlement", "round": state.round, "actions": actions_done}
             if rich == "loading":
@@ -269,6 +294,7 @@ def play_current_round(
             if "下一" not in nb_txt and "回合" not in nb_txt:
                 continue
             arr, im = arr_s, im_s
+            _commit_round_end_once(state, log_path)
             hud = parse_hud_numbers(im, "shop", ocr)
             if hud.get("clues_num") is not None:
                 state.clues = int(hud["clues_num"])
@@ -501,7 +527,8 @@ def play_current_round(
             _, im_prev = grabber.grab(prefer_mss=True)
             pv = parse_preview_bar(im_prev, ocr)
             if pv is not None:
-                hname, _ = classify_hand(plan.cards)
+                has_tm = bool((state.modifiers.owned_rules or {}).get("tong_meng", 0) > 0)
+                hname, p_sc = classify_hand(plan.cards, smeared=has_tm)
                 st = state.modifiers.hand_levels.get(hname)
                 if st is not None:
                     # If the game preview literally says 散证 [10, 1] for a non-散证 play, re-check once
@@ -533,8 +560,8 @@ def play_current_round(
                     mm = state.modifiers
                     crown_affects = (
                         (mm.bloodline_crown and hname in ("同族", "同花顺"))
-                        or (mm.twin_crown and hname in ("成对", "双发", "三条", "三二互证", "四条"))
-                        or (mm.tacit_crown and hname in ("双发", "三二互证"))
+                        or (mm.twin_crown and hand_contains_pair(hname, p_sc))
+                        or (mm.tacit_crown and hand_contains_two_pair(hname, p_sc))
                         or (mm.inherit_crown and hname in ("连环", "同花顺"))
                         or (mm.mutual_exclusion and hname in ("连环", "同族", "同花顺", "三二互证"))
                     )
@@ -586,6 +613,16 @@ def play_current_round(
             if [(c.rank, c.suit) for c in cards2] != pre_sig:
                 clicked = True
                 break
+            # On 06 库拉蒂 two-copy deck, redrawing an identical second copy can preserve pre_sig;
+            # verify HUD play/discard counters or score delta before retrying the click.
+            hud_after_act = parse_hud_numbers(im2, "hand", ocr)
+            if (
+                (plan.action == "play" and hud_after_act.get("play_btn") is not None and int(hud_after_act["play_btn"]) < state.plays_left)
+                or (plan.action == "discard" and hud_after_act.get("discard_btn") is not None and int(hud_after_act["discard_btn"]) < state.discards_left)
+                or (plan.action == "play" and hud_after_act.get("our_score") is not None and int(hud_after_act["our_score"]) > int(hud["our_score"]))
+            ):
+                clicked = True
+                break
         if not clicked:
             return dump_anomaly(im2, "action_click_swallowed", state, {"action": plan.action, "slots": plan.slots, "attempts": 4, "actions": actions_done}, log_path=log_path)
 
@@ -599,6 +636,7 @@ def play_current_round(
             except Exception:
                 ev_now = None
         state.mark_seen([c.key() for c in cards])
+        state.mark_used([c.key() for c in plan.cards])
         if plan.action == "discard":
             state.discards_left = max(0, state.discards_left - 1)
         else:
@@ -618,6 +656,7 @@ def play_current_round(
             "difficulty": state.difficulty,
             "round": state.round,
             "no_face": state.no_face,
+            "deck_mode": state.deck_mode,
             "hand": [str(c) for c in cards],
             "plays_left": plays_before,
             "discards_left": discards_before,
@@ -631,11 +670,14 @@ def play_current_round(
                 if ev_now is None:
                     ev_now = score_hand(plan.cards, state.modifiers, discards_left=discards_before, plays_left=plays_before)
                 hn = ev_now.hand_name
+                sc_now = ev_now.scoring_cards
                 mm = state.modifiers
+                has_p_now = hand_contains_pair(hn, sc_now)
+                has_tp_now = hand_contains_two_pair(hn, sc_now)
                 crown_aff = (
                     (mm.bloodline_crown and hn in ("同族", "同花顺"))
-                    or (mm.twin_crown and hn in ("成对", "双发", "三条", "三二互证", "四条"))
-                    or (mm.tacit_crown and hn in ("双发", "三二互证"))
+                    or (mm.twin_crown and has_p_now)
+                    or (mm.tacit_crown and has_tp_now)
                     or (mm.inherit_crown and hn in ("连环", "同花顺"))
                     or (mm.mutual_exclusion and hn in ("连环", "同族", "同花顺", "三二互证"))
                 )
@@ -643,9 +685,9 @@ def play_current_round(
                 crown_bonus = 0
                 if mm.bloodline_crown and hn in ("同族", "同花顺"):
                     crown_flags.append("bloodline_crown"); crown_bonus += 60
-                if mm.twin_crown and hn in ("成对", "双发", "三条", "三二互证", "四条"):
+                if mm.twin_crown and has_p_now:
                     crown_flags.append("twin_crown"); crown_bonus += 50
-                if mm.tacit_crown and hn in ("双发", "三二互证"):
+                if mm.tacit_crown and has_tp_now:
                     crown_flags.append("tacit_crown"); crown_bonus += 60
                 if mm.inherit_crown and hn in ("连环", "同花顺"):
                     crown_flags.append("inherit_crown"); crown_bonus += 60

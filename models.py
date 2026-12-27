@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -89,10 +90,10 @@ class ModifierState:
         "连环": HandTypeStats("连环", 40, 4, 1, verified=True),  # 实测预览 40/4 (Difficulty II Round 1)
         # 三二互证 默认 (60,6) — 预览条多次实测 (04:53 / 05:34 / 07:31 / 09:12 / 11:29)
         "三二互证": HandTypeStats("三二互证", 60, 6, 1, verified=True),
-        # 四条 默认 (80,8) — 预览条实测 (06:07:42, 难度 V); 60/7 是早期占位
+        # 四条 默认 (80,8) — 预览条与 06 库拉蒂 6 次四彩拉格 (+40/+4) 实测确认
         "四条": HandTypeStats("四条", 80, 8, 1, verified=True),
-        # 同花顺: 预览条在难度 V 实测 (100,10) (06:29 / 07:58); 难度 II 记录为 (100,8) — 保留 100/8，预览条会自校正
-        "同花顺": HandTypeStats("同花顺", 100, 8, 1, verified=False),
+        # 同花顺 (族中秘闻) 默认 (100,10) — 难度 V 预览条与 06 库拉蒂 4 次完美拉格 (+40/+5) 及 R13 实测确认
+        "同花顺": HandTypeStats("同花顺", 100, 10, 1, verified=True),
     })
 
     def upgrade(self, hand_name: str, rumor_delta: int, cred_delta: int) -> None:
@@ -109,7 +110,10 @@ class ModifierState:
     ) -> None:
         """Persist permanent growth for scaling insiders after a real play executes."""
         rules = self.owned_rules or {}
-        if rules.get("shuang_she_crown", 0) > 0 and hand_name in ("成对", "双发", "三条", "三二互证", "四条"):
+        rc_vals = list(Counter(c.rank for c in scoring_cards).values()) if scoring_cards else []
+        has_pair = hand_name in ("成对", "双发", "三条", "三二互证", "四条") or any(v >= 2 for v in rc_vals)
+        has_two_pair = hand_name in ("双发", "三二互证") or sum(1 for v in rc_vals if v >= 2) >= 2
+        if rules.get("shuang_she_crown", 0) > 0 and has_pair:
             inc = 8 * int(rules["shuang_she_crown"])
             self.rule_stacks["shuang_she_crown"] = int(self.rule_stacks.get("shuang_she_crown", 0)) + inc
         if rules.get("jie_lv_crown", 0) > 0 and hand_name in ("连环", "同花顺"):
@@ -123,8 +127,14 @@ class ModifierState:
             if unscored > 0:
                 inc = 4 * unscored * int(rules["gu_xing_crown"])
                 self.rule_stacks["gu_xing_crown"] = int(self.rule_stacks.get("gu_xing_crown", 0)) + inc
-        if rules.get("pian_ai_crown", 0) > 0 and hand_name in ("双发", "三二互证"):
+        if rules.get("pian_ai_crown", 0) > 0 and has_two_pair:
             self.rule_stacks["pian_ai_crown"] = int(self.rule_stacks.get("pian_ai_crown", 0)) + int(rules["pian_ai_crown"])
+
+    def commit_round_end(self, discards_left: int) -> None:
+        """Persist end-of-round growth for insiders like 苦修 (discards_left >= 3 -> +0.3x cred)."""
+        rules = self.owned_rules or {}
+        if rules.get("ku_xiu", 0) > 0 and discards_left >= 3:
+            self.rule_stacks["ku_xiu"] = int(self.rule_stacks.get("ku_xiu", 0)) + 1
 
 
 @dataclass

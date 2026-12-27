@@ -100,7 +100,7 @@ def run_campaign(
         rr = handle_reward_screen(client, grabber, ocr, state, "defeat", keep_stamina=keep_stamina, log_path=log_path)
         if rr.get("status") != "ok":
             return rr
-        state = RunState(difficulty=state.difficulty, speed_checked=state.speed_checked, no_face=state.no_face)
+        state = RunState(difficulty=state.difficulty, speed_checked=state.speed_checked, no_face=state.no_face, deck_mode=state.deck_mode)
         save_state(state, state_path)
         time.sleep(1.6)
         return None
@@ -327,11 +327,12 @@ def run_campaign(
                 unknown_streak = 0
                 victory_stage_counted = False
                 ss_txt = "".join(getattr(ln, "compact", "") for ln in lines)
-                if "没有人物传闻" not in ss_txt and "劳伦" not in ss_txt:
+                if not any(k in ss_txt for k in ("没有人物传闻", "劳伦", "库拉蒂", "月亮牌", "羽毛牌")):
                     db_ss = dy_bot(im.height)
                     tr_lines = ocr.recognize_roi(im, (300, 810 + db_ss, 860, 960 + db_ss), upscale=2, pad=6, det=True)
                     ss_txt += "".join(getattr(ln, "compact", "") for ln in tr_lines)
                 detected_no_face = ("没有人物传闻" in ss_txt) or ("劳伦" in ss_txt)
+                detected_kuladi = ("库拉蒂" in ss_txt) or ("月亮牌" in ss_txt) or ("羽毛牌" in ss_txt) or ("26张" in ss_txt)
                 if find_text_center(lines, "继续游戏", prefer_bottom=True) is not None:
                     cr = ocr_click_target(client, grabber, ocr, state, "继续游戏", prefer_bottom=True)
                     if cr.get("status") != "ok":
@@ -343,8 +344,13 @@ def run_campaign(
                         return cr
                     if detected_no_face and not state.no_face:
                         state.no_face = True
+                        state.deck_mode = "no_face"
                         save_state(state, state_path)
-                    append_event_log(log_path, {"event": "resumed_in_progress_stage", "no_face": state.no_face})
+                    elif detected_kuladi and state.deck_mode != "kuladi":
+                        state.no_face = False
+                        state.deck_mode = "kuladi"
+                        save_state(state, state_path)
+                    append_event_log(log_path, {"event": "resumed_in_progress_stage", "no_face": state.no_face, "deck_mode": state.deck_mode})
                     time.sleep(2.2)
                     continue
                 stamina = parse_stamina(im, ocr, "stage_select")
@@ -367,17 +373,25 @@ def run_campaign(
                     next_diff = f"L{next_layer}-D1"
                     pending_new_layer = False
                     new_no_face = detected_no_face or (next_layer == 3)
-                    append_event_log(log_path, {"event": "layer_switched", "new_difficulty": next_diff, "no_face": new_no_face})
+                    new_deck_mode = "kuladi" if (detected_kuladi or next_layer == 6) else ("no_face" if new_no_face else "standard")
+                    append_event_log(log_path, {"event": "layer_switched", "new_difficulty": next_diff, "no_face": new_no_face, "deck_mode": new_deck_mode})
                 elif detected_no_face and not state.difficulty.startswith("L3-"):
                     next_diff = "L3-D1"
                     new_no_face = True
-                    append_event_log(log_path, {"event": "layer_switched", "new_difficulty": next_diff, "no_face": True})
+                    new_deck_mode = "no_face"
+                    append_event_log(log_path, {"event": "layer_switched", "new_difficulty": next_diff, "no_face": True, "deck_mode": "no_face"})
+                elif detected_kuladi and not state.difficulty.startswith("L6-"):
+                    next_diff = "L6-D1"
+                    new_no_face = False
+                    new_deck_mode = "kuladi"
+                    append_event_log(log_path, {"event": "layer_switched", "new_difficulty": next_diff, "no_face": False, "deck_mode": "kuladi"})
                 else:
                     next_diff = _next_difficulty_label(state.difficulty, prev_round_total=next_diff_idx)
                     new_no_face = detected_no_face or (state.no_face and next_diff.startswith("L3-"))
-                state = RunState(difficulty=next_diff, speed_checked=state.speed_checked, no_face=new_no_face)
+                    new_deck_mode = "kuladi" if (detected_kuladi or (state.deck_mode == "kuladi" and next_diff.startswith("L6-"))) else ("no_face" if new_no_face else "standard")
+                state = RunState(difficulty=next_diff, speed_checked=state.speed_checked, no_face=new_no_face, deck_mode=new_deck_mode)
                 save_state(state, state_path)
-                append_event_log(log_path, {"event": "started_next_stage", "run_id": state.run_id, "difficulty": next_diff, "no_face": new_no_face, "prev_round_total": next_diff_idx, "stamina": stamina})
+                append_event_log(log_path, {"event": "started_next_stage", "run_id": state.run_id, "difficulty": next_diff, "no_face": new_no_face, "deck_mode": new_deck_mode, "prev_round_total": next_diff_idx, "stamina": stamina})
                 time.sleep(2.2)
                 continue
 

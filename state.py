@@ -32,13 +32,22 @@ class RunState:
     discards_left: int = 4
     clues: Optional[int] = None
     deck_seen: List[List[str]] = field(default_factory=list)  # [[rank, suit], ...]
+    deck_used: List[List[str]] = field(default_factory=list)  # Multi-copy safe played/discarded cards in current round
     round_targets: Dict[str, int] = field(default_factory=dict)
     modifiers: ModifierState = field(default_factory=ModifierState)
     speed_checked: bool = False
     no_face: bool = False
+    deck_mode: str = "standard"  # "standard" (52), "no_face" (03 劳伦 40), "kuladi" (06 库拉蒂 26M+26F)
+    round_end_committed: int = 0
     run_id: str = field(default_factory=_new_run_id)
     owned_items: List[Dict[str, Any]] = field(default_factory=list)
     history: List[Dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.no_face and self.deck_mode == "standard":
+            self.deck_mode = "no_face"
+        elif self.deck_mode == "no_face":
+            self.no_face = True
 
     def reset_round(self, new_round: Optional[int] = None, round_total: Optional[int] = None) -> None:
         if new_round is not None:
@@ -48,6 +57,7 @@ class RunState:
         self.plays_left = 4
         self.discards_left = 4
         self.deck_seen = []
+        self.deck_used = []
 
     def mark_seen(self, keys: List[Tuple[str, str]]) -> None:
         existing = {(r, s) for r, s in self.deck_seen}
@@ -55,6 +65,10 @@ class RunState:
             if (r, s) not in existing:
                 self.deck_seen.append([r, s])
                 existing.add((r, s))
+
+    def mark_used(self, keys: List[Tuple[str, str]]) -> None:
+        for r, s in keys:
+            self.deck_used.append([r, s])
 
     def log(self, event: str, **data: Any) -> None:
         entry: Dict[str, Any] = {"round": self.round, "event": event}
@@ -172,6 +186,8 @@ class RunState:
             insider_slots=[dict(x) for x in (md.get("insider_slots") or []) if isinstance(x, dict)],
             hand_levels=hand_levels,
         )
+        no_face_flag = bool(d.get("no_face", False))
+        raw_dm = str(d.get("deck_mode") or ("no_face" if no_face_flag else "standard"))
         return cls(
             difficulty=str(d.get("difficulty", "II")),
             round=int(d.get("round", 1)),
@@ -180,10 +196,13 @@ class RunState:
             discards_left=int(d.get("discards_left", 4)),
             clues=d.get("clues"),
             deck_seen=[list(x) for x in d.get("deck_seen", [])],
+            deck_used=[list(x) for x in d.get("deck_used", [])],
             round_targets={str(k): int(v) for k, v in (d.get("round_targets") or {}).items()},
             modifiers=mods,
             speed_checked=bool(d.get("speed_checked", False)),
-            no_face=bool(d.get("no_face", False)),
+            no_face=(no_face_flag or raw_dm == "no_face"),
+            deck_mode=raw_dm,
+            round_end_committed=int(d.get("round_end_committed", 0)),
             run_id=str(d.get("run_id") or _new_run_id()),
             owned_items=list(d.get("owned_items") or []),
             history=list(d.get("history") or []),

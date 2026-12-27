@@ -358,7 +358,8 @@ def check_v5_optimizations() -> None:
     pool_items = ["血亲之冠", "孪生之冠", "默契之冠", "承继之冠", "同谋", "互斥集",
                   "亲与爱", "顺与从", "加冕", "奇数至上", "偶数至上", "首秀", "安可",
                   "奇巧之冠", "偶合之冠", "血蔷之冠", "金月之冠", "饱和集", "二进之冠",
-                  "公信之冠", "双子之冠", "双射之冠", "节律之冠", "穷途之冠", "白银生长"]
+                  "公信之冠", "双子之冠", "双射之冠", "节律之冠", "穷途之冠", "白银生长",
+                  "节俭", "苦修"]
     rng = random.Random(777)
     for _ in range(200):
         st_f = RunState()
@@ -640,6 +641,209 @@ def check_driver_api_contract() -> None:
     print("  [PASS] driver API contract (FastGrabber / CuaClient / Win32Client)")
 
 
+def check_v56_kuladi_and_live_replay() -> None:
+    print("\n=== 8. v5.6 06 库拉蒂 (26M+26F), 节俭, 苦修 & Live Receipt Replay ===")
+    import random
+    from models import RANKS
+    from scoring import ITEM_TO_RULE, score_hand
+    from solver import DeckTracker, _FastHandScorer, _card_to_cid, best_play, decide_move
+
+    # 8a. Live 06 库拉蒂 receipts: 节俭 (+25/discard), 苦修 (x(1+0.3k)), truncation, and 同族 containing Pair!
+    # L412: ['9M','9M','7F','6F','3F'], 成对 45/4, [偶合, 同谋, 二进, 节俭(恐惧+50)], d=3 -> 188*31 = 5828
+    st_jj = RunState(difficulty="L6-D2", deck_mode="kuladi")
+    st_jj.apply_purchase("偶合之冠", "insider")
+    st_jj.apply_purchase("同谋", "insider")
+    st_jj.apply_purchase("二进之冠", "insider")
+    st_jj.apply_purchase("节俭", "insider", edition_rumor=50)
+    st_jj.modifiers.hand_levels["成对"].base_rumor = 45
+    st_jj.modifiers.hand_levels["成对"].base_cred = 4
+    c_412 = [Card("9", "M"), Card("9", "M"), Card("7", "F"), Card("6", "F"), Card("3", "F")]
+    ev_412 = score_hand(c_412, st_jj.modifiers, discards_left=3, plays_left=4)
+    assert ev_412.score == 5828, ev_412
+    assert _FastHandScorer(st_jj.modifiers, discards_left=3, plays_left=4).best_score([_card_to_cid(c) for c in c_412]) == 5828
+
+    # L547: ['10F','10F','7M','2F','2F'], 双发 80/6, +双子之冠 -> 229*45 = 10305
+    st_jj.apply_purchase("双子之冠", "insider")
+    st_jj.modifiers.hand_levels["双发"].base_rumor = 80
+    st_jj.modifiers.hand_levels["双发"].base_cred = 6
+    c_547 = [Card("10", "F"), Card("10", "F"), Card("7", "M"), Card("2", "F"), Card("2", "F")]
+    ev_547 = score_hand(c_547, st_jj.modifiers, discards_left=3, plays_left=4)
+    assert ev_547.score == 10305, ev_547
+    assert _FastHandScorer(st_jj.modifiers, discards_left=3, plays_left=4).best_score([_card_to_cid(c) for c in c_547]) == 10305
+
+    # L998 (R10/14): ['AM','AM','8M','5M','4M'] 同族(65,9) WITH PAIR -> 双子之冠 +8 cred, 苦修 x2.2 -> 104*63.8 = 6635
+    st_kl = RunState(difficulty="L6-D3", deck_mode="kuladi")
+    st_kl.apply_purchase("同谋", "insider")
+    st_kl.apply_purchase("双子之冠", "insider")
+    st_kl.apply_purchase("苦修", "insider")
+    st_kl.apply_purchase("顺与从", "insider")
+    st_kl.modifiers.rule_stacks["ku_xiu"] = 4  # x2.2
+    st_kl.modifiers.hand_levels["同族"].base_rumor = 65
+    st_kl.modifiers.hand_levels["同族"].base_cred = 9
+    c_998 = [Card("A", "M"), Card("A", "M"), Card("8", "M"), Card("5", "M"), Card("4", "M")]
+    ev_998 = score_hand(c_998, st_kl.modifiers, discards_left=3, plays_left=4)
+    assert ev_998.hand_name == "同族" and ev_998.score == 6635, ev_998
+    assert _FastHandScorer(st_kl.modifiers, discards_left=3, plays_left=4).best_score([_card_to_cid(c) for c in c_998]) == 6635
+
+    # L1084 (R12/14 truncation 99*82.2 = 8137.8 -> 8137) & L1183/L1196 (R14/14 同族+对子 -> 16080, 15008)
+    st_kl.apply_purchase("穷途之冠", "insider")
+    st_kl.modifiers.rule_stacks["ku_xiu"] = 6  # x2.8
+    c_1084 = [Card("9", "M"), Card("8", "M"), Card("7", "M"), Card("6", "M"), Card("4", "M")]
+    ev_1084 = score_hand(c_1084, st_kl.modifiers, discards_left=3, plays_left=4)
+    assert ev_1084.score == 8137, ev_1084
+    st_kl.modifiers.rule_stacks["ku_xiu"] = 8  # x3.4
+    st_kl.modifiers.hand_levels["同族"].base_rumor = 80
+    st_kl.modifiers.hand_levels["同族"].base_cred = 12
+    c_1183 = [Card("K", "M"), Card("Q", "M"), Card("9", "M"), Card("9", "M"), Card("2", "M")]
+    c_1196 = [Card("A", "M"), Card("7", "M"), Card("6", "M"), Card("4", "M"), Card("4", "M")]
+    assert score_hand(c_1183, st_kl.modifiers, discards_left=3, plays_left=4).score == 16080
+    assert score_hand(c_1196, st_kl.modifiers, discards_left=3, plays_left=3).score == 15008
+    assert _FastHandScorer(st_kl.modifiers, discards_left=3, plays_left=4).best_score([_card_to_cid(c) for c in c_1183]) == 16080
+    assert _FastHandScorer(st_kl.modifiers, discards_left=3, plays_left=3).best_score([_card_to_cid(c) for c in c_1196]) == 15008
+
+    # 同族 containing Two-Pair (e.g. AF,AF,QF,JF,JF from L1210) triggers 镜中之冠 / 默契之冠
+    m_tp_fl = ModifierState(tacit_crown=True, owned_rules={"jing_zhong_crown": 1})
+    c_fl2p = [Card("A", "F"), Card("A", "F"), Card("Q", "F"), Card("J", "F"), Card("J", "F")]
+    ev_fl2p = score_hand(c_fl2p, m_tp_fl)
+    assert ev_fl2p.hand_name == "同族" and ev_fl2p.rumor_total == 50 + 60 + 52 and ev_fl2p.cred_total == 16.0, ev_fl2p
+    assert _FastHandScorer(m_tp_fl).best_score([_card_to_cid(c) for c in c_fl2p]) == ev_fl2p.score
+
+    # 8b. FastHandScorer vs best_play 200-hand fuzz on 06 库拉蒂 two-copy deck (26M + 26F)
+    kuladi_deck = [Card(r, s) for r in RANKS for s in ("M", "F") for _ in range(2)]
+    assert len(kuladi_deck) == 52
+    kl_pool = ["血亲之冠", "孪生之冠", "默契之冠", "承继之冠", "同谋", "互斥集",
+               "亲与爱", "顺与从", "加冕", "奇数至上", "偶数至上", "首秀", "安可",
+               "奇巧之冠", "偶合之冠", "长风之冠", "金月之冠", "饱和集", "二进之冠",
+               "公信之冠", "双子之冠", "双射之冠", "节律之冠", "穷途之冠", "节俭", "苦修",
+               "辐射", "弃子之冠", "孤行之冠"]
+    rng = random.Random(20261227)
+    for _ in range(200):
+        st_f = RunState(deck_mode="kuladi")
+        mf = st_f.modifiers
+        for hn in mf.hand_levels:
+            if rng.random() < 0.35:
+                mf.upgrade(hn, rng.randint(10, 40), rng.randint(2, 5))
+        for _k in range(rng.randint(0, 5)):
+            it_nm = rng.choice(kl_pool)
+            st_f.apply_purchase(it_nm, "insider",
+                                edition_cred=(10 if rng.random() < 0.2 else 0),
+                                edition_rumor=(50 if rng.random() < 0.2 else 0),
+                                edition_euphoria=(rng.random() < 0.2))
+            if it_nm == "苦修":
+                mf.rule_stacks["ku_xiu"] = rng.randint(0, 8)
+        if rng.random() < 0.4:
+            mf.insider_slots = []
+        dl = rng.choice([None, 0, 1, 2, 3])
+        pl = rng.choice([1, 2, 3, 4])
+        hand = [Card(c.rank, c.suit, slot=i) for i, c in enumerate(rng.sample(kuladi_deck, rng.randint(5, 8)))]
+        fast_v = _FastHandScorer(mf, discards_left=dl, plays_left=pl).best_score([_card_to_cid(c) for c in hand])
+        _, slow_ev = best_play(hand, mf, remaining_needed=10**9, discards_left=dl, plays_left=pl)
+        assert fast_v == slow_ev.score, (fast_v, slow_ev.score, mf.insider_slots, [str(c) for c in hand])
+
+    # 8c. DeckTracker(deck_mode="kuladi") 2-copy accounting & idempotency
+    dt_k = DeckTracker(deck_mode="kuladi")
+    assert len(dt_k.remaining()) == 52
+    assert dt_k.remaining_suit_count("M") == 26 and dt_k.remaining_suit_count("F") == 26
+    assert dt_k.remaining_suit_count("R") == 0 and dt_k.remaining_suit_count("S") == 0
+    h_dup = [Card("A", "M", 0), Card("A", "M", 1), Card("9", "F", 2)]
+    dt_k.mark_seen(h_dup)
+    dt_k.mark_seen(h_dup)  # Must be idempotent!
+    assert len(dt_k.remaining()) == 49
+    assert dt_k.remaining_rank_count("A") == 2  # 2x AF remain; 0x AM remain
+    assert dt_k.remaining_rank_count("9") == 3  # 2x 9M + 1x 9F remain
+    dt_k.mark_consumed([Card("9", "F")])
+    dt_k.mark_seen([Card("K", "M", 0)])
+    assert dt_k.remaining_rank_count("9") == 3  # 1 consumed 9F -> 3 remain (2M + 1F)
+    assert len(dt_k.remaining()) == 50  # 1 consumed + 1 in hand
+
+    # 8d. 苦修 round-end growth & d=3 discard cliff guard
+    st_kx = RunState(deck_mode="kuladi")
+    st_kx.apply_purchase("苦修", "insider")
+    st_kx.modifiers.commit_round_end(discards_left=3)
+    st_kx.modifiers.commit_round_end(discards_left=2)
+    assert st_kx.modifiers.rule_stacks["ku_xiu"] == 1
+    kx_hand = [
+        Card("10", "M", 0), Card("10", "F", 1), Card("8", "M", 2), Card("6", "F", 3),
+        Card("5", "M", 4), Card("4", "F", 5), Card("3", "M", 6), Card("2", "F", 7),
+    ]
+    st_kx.modifiers.hand_levels["成对"].base_rumor = 100
+    st_kx.modifiers.hand_levels["成对"].base_cred = 20
+    mv_kx = decide_move(kx_hand, st_kx.modifiers, 0, 12000, plays_left=3, discards_left=3, deck=DeckTracker(deck_mode="kuladi"))
+    assert mv_kx.action == "play", mv_kx
+
+    # 8e. Kuladi shop filtering & new catalog items from Dec 26-27 logs
+    def _mk(idx: int, name: str, price: int, desc: str = "") -> ShopItem:
+        return ShopItem(index=idx, name=name, raw_text=desc, price=price, buy_center=(0, 0), ocr_box=(0, 0, 1, 1), is_known=True)
+
+    st_kshop = RunState(round=4, round_total=14, clues=20, deck_mode="kuladi")
+    for dead_it in ("血蔷之冠", "霜雪之冠", "同盟"):
+        assert pick_auto_shop_item([_mk(0, dead_it, 5)], st_kshop) is None, dead_it
+    assert pick_auto_shop_item([_mk(0, "金月之冠", 5), _mk(1, "奇巧之冠", 5)], st_kshop).name == "金月之冠"
+    assert pick_auto_shop_item([_mk(0, "苦修", 8), _mk(1, "节俭", 5)], st_kshop).name == "苦修"
+    st_kshop_late = RunState(round=13, round_total=14, clues=20, deck_mode="kuladi")
+    assert pick_auto_shop_item([_mk(0, "苦修", 8)], st_kshop_late) is None
+    st_kshop_lager = RunState(round=4, round_total=14, clues=12, deck_mode="kuladi")
+    st_kshop_lager.modifiers.insider_count = 5
+    assert pick_auto_shop_item([_mk(0, "琥珀拉格", 3), _mk(1, "同心拉格", 3)], st_kshop_lager).name == "同心拉格"
+
+    for raw, desc, want in (
+        ("苦修", "回合结束时，若剩余弃牌次数大于等于3次，这名知情者获得x0.3可信度", "苦修"),
+        ("节俭", "每有1次剩余弃牌次数，这名知情者获得+25传闻", "节俭"),
+        ("刺客", "当前牌组每比完整牌组少1张 +10可信度", "刺客"),
+        ("蛰伏者", "牌组中每有2张印记传闻 x0.15可信度", "蛰伏者"),
+        ("献礼", "为1张选定传闻添加献身印记", "献礼"),
+        ("生息", "将最多3张选定传闻转换为蔷薇花色", "生息"),
+        ("混沌之冠", "牌组中每有1张混沌印记传闻 +25传闻", "混沌之冠"),
+        ("奸细", "每摧毁一张人物传闻，该知情者获得x0.3可信度", "奸细"),
+    ):
+        nm, known = match_shop_catalog(raw, desc)
+        assert nm == want and known, (raw, nm, known)
+    assert parse_item_edition("宿命:无法卖出或摧毁").get("fated") is True
+
+    # 8f. Replay full local kuladi_replay_log.jsonl if present (all 35 observed live receipts = 100% exact)
+    kl_log = os.path.join(SCRIPT_DIR, "kuladi_replay_log.jsonl")
+    replayed = 0
+    if os.path.exists(kl_log):
+        with open(kl_log, encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                obs = rec.get("observed_score_delta")
+                if obs is None:
+                    continue
+                m = ModifierState()
+                for hn, lv in (rec.get("levels") or {}).items():
+                    if hn in m.hand_levels:
+                        m.hand_levels[hn].base_rumor = int(lv[0])
+                        m.hand_levels[hn].base_cred = int(lv[1])
+                klist = rec.get("knowers") or []
+                m.insider_count = len(klist)
+                for k in klist:
+                    nm = k["name"]
+                    rid = ITEM_TO_RULE.get(nm)
+                    if nm == "同谋":
+                        m.conspirator = True
+                    if rid:
+                        m.owned_rules[rid] = m.owned_rules.get(rid, 0) + 1
+                    if nm == "苦修" and "ku_xiu_stacks" in k:
+                        m.rule_stacks["ku_xiu"] = int(k["ku_xiu_stacks"])
+                    m.insider_slots.append({
+                        "name": nm,
+                        "rule": rid,
+                        "edition_rumor": int(k.get("edition_rumor", 0)),
+                        "edition_cred": int(k.get("edition_cred", 0)),
+                        "edition_euphoria": False,
+                    })
+                played = [Card(r, s) for r, s in rec["played_codes"]]
+                ev = score_hand(played, m, discards_left=rec.get("discards_left"), plays_left=rec.get("plays_left"))
+                assert ev.score == obs, (rec.get("source"), ev.score, obs)
+                fast_v = _FastHandScorer(m, discards_left=rec.get("discards_left"), plays_left=rec.get("plays_left")).best_score([_card_to_cid(c) for c in played])
+                assert fast_v == obs, (rec.get("source"), fast_v, obs)
+                replayed += 1
+    print(f"  [PASS] 06 库拉蒂 26M+26F / 节俭 / 苦修 / 同族含对子 / 200组双副牌fast-eval零误差 / 商店过滤 / 实局回放 {replayed}/35")
+
+
 if __name__ == "__main__":
     check_compile()
     check_rules_and_state()
@@ -648,5 +852,6 @@ if __name__ == "__main__":
     replay_log_summary()
     check_v5_optimizations()
     check_v55_shop_and_insiders()
+    check_v56_kuladi_and_live_replay()
     check_driver_api_contract()
     print("\n=== ALL REPLAY & UNIT CHECKS PASSED ===")

@@ -70,6 +70,7 @@ class _FastHandScorer:
         self.base_cred: Tuple[float, ...] = tuple(float(mods.hand_levels[nm].base_cred) for nm in _HT_NAMES)
         self.levels: Tuple[int, ...] = tuple(int(mods.hand_levels[nm].level) for nm in _HT_NAMES)
         self.total_level: int = sum(self.levels)
+        self.discards_left: Optional[int] = discards_left
         self.qiong_tu_active: bool = (discards_left is not None and discards_left >= 2)
         self.zui_hou_active: bool = (plays_left == 1)
         self.insider_count: int = int(mods.insider_count)
@@ -97,6 +98,12 @@ class _FastHandScorer:
             self.has_unscored_rule: bool = (not self.has_fu_she) and (
                 "qi_zi_crown" in slot_rids or "gu_xing_crown" in slot_rids
             )
+            self.has_pair_or_tp_rule: bool = bool(
+                mods.twin_crown or mods.tacit_crown
+                or ("shuang_zi_crown" in slot_rids)
+                or ("shuang_she_crown" in slot_rids)
+                or ("jing_zhong_crown" in slot_rids)
+            )
         else:
             self.card_rules = {k: v for k, v in self.rules.items() if k in CARD_PHASE_RULES}
             self.has_tong_meng = self.rules.get("tong_meng", 0) > 0
@@ -104,6 +111,12 @@ class _FastHandScorer:
             self.has_qun_xiang = self.rules.get("qun_xiang", 0) > 0
             self.has_unscored_rule = (not self.has_fu_she) and (
                 self.rules.get("qi_zi_crown", 0) > 0 or self.rules.get("gu_xing_crown", 0) > 0
+            )
+            self.has_pair_or_tp_rule = bool(
+                mods.twin_crown or mods.tacit_crown
+                or self.rules.get("shuang_zi_crown", 0) > 0
+                or self.rules.get("shuang_she_crown", 0) > 0
+                or self.rules.get("jing_zhong_crown", 0) > 0
             )
 
         r_ji = self.card_rules.get("ji_shu_zhi_shang", 0)
@@ -182,9 +195,18 @@ class _FastHandScorer:
                 elif rid == "qiong_tu_crown":
                     if self.qiong_tu_active:
                         ops.append(("c_add", 15.0))
+                elif rid == "jie_jian":
+                    if discards_left is not None and discards_left > 0:
+                        ops.append(("r_add", 25 * discards_left))
                 elif rid and rid not in CARD_PHASE_RULES:
                     if rid == "qin_yu_ai":
                         ops.append(("cm_flush", 2.0))
+                    elif rid == "ku_xiu":
+                        first = rid not in seen_g
+                        seen_g.add(rid)
+                        k_st = int(self.stacks.get(rid, 0)) if first else 0
+                        if k_st > 0:
+                            ops.append(("c_mul", round(1.0 + 0.3 * k_st, 4)))
                     elif rid == "shun_yu_cong":
                         ops.append(("cm_str", 3.0))
                     elif rid == "san_wei_crown":
@@ -261,6 +283,10 @@ class _FastHandScorer:
             self._legacy_unsc_c: float = 0.0
             self._legacy_er_jin_c: float = 0.0
             self._legacy_bao_he_c: float = 0.0
+            self._legacy_pair_extra_r: int = 0
+            self._legacy_pair_extra_c: float = 0.0
+            self._legacy_tp_extra_r: int = 0
+            self._legacy_tp_extra_c: float = 0.0
         else:
             self.slot_ops = ()
             r_list = []
@@ -283,6 +309,13 @@ class _FastHandScorer:
             self._legacy_unsc_c = unsc_c
             self._legacy_er_jin_c = er_jin_c
             self._legacy_bao_he_c = bao_he_c
+            self._legacy_pair_extra_r = 50 if mods.twin_crown else 0
+            self._legacy_pair_extra_c = (
+                8.0 * self.rules.get("shuang_zi_crown", 0)
+                + 8.0 * self.rules.get("shuang_she_crown", 0)
+            )
+            self._legacy_tp_extra_r = 60 if mods.tacit_crown else 0
+            self._legacy_tp_extra_c = 10.0 * self.rules.get("jing_zhong_crown", 0)
             for ht in range(9):
                 nm = _HT_NAMES[ht]
                 is_f = _HT_IS_FLUSH[ht]
@@ -306,6 +339,13 @@ class _FastHandScorer:
                     if rid == "qiong_tu_crown":
                         if self.qiong_tu_active:
                             ca += 15.0 * cnt
+                    elif rid == "jie_jian":
+                        if discards_left is not None and discards_left > 0:
+                            rb += 25 * discards_left * cnt
+                    elif rid == "ku_xiu":
+                        k_st = int(self.stacks.get(rid, 0))
+                        if k_st > 0:
+                            cm *= round(1.0 + 0.3 * k_st, 4)
                     elif rid == "qin_yu_ai" and is_f:
                         cm *= 2.0 ** cnt
                     elif rid == "shun_yu_cong" and is_s:
@@ -361,6 +401,22 @@ class _FastHandScorer:
             cred_cards += c_cred[cid]
             kq_exp += c_kq_exp[cid]
 
+        flush_p = False
+        flush_tp = False
+        if ht == 4 and self.has_pair_or_tp_rule and len(sc_cids) >= 2:
+            m1 = 0
+            dup_mask = 0
+            for cid in sc_cids:
+                b = 1 << (cid >> 2)
+                if m1 & b:
+                    dup_mask |= b
+                else:
+                    m1 |= b
+            if dup_mask:
+                flush_p = True
+                if dup_mask & (dup_mask - 1):
+                    flush_tp = True
+
         if not self.use_slots:
             sc_len = len(sc_cids)
             rumor_total = self._legacy_r_by_ht[ht] + rum_cards + self._legacy_unsc_r * unscored
@@ -370,6 +426,12 @@ class _FastHandScorer:
             if kq_exp:
                 cm *= (2.0 ** kq_exp)
             cred = cm + self._legacy_c_add_by_ht[ht] + cred_cards + self._legacy_unsc_c * unscored
+            if flush_p:
+                rumor_total += self._legacy_pair_extra_r
+                cred += self._legacy_pair_extra_c
+            if flush_tp:
+                rumor_total += self._legacy_tp_extra_r
+                cred += self._legacy_tp_extra_c
             if sc_len == 2 and self._legacy_er_jin_c:
                 cred += self._legacy_er_jin_c
             if sc_len == 5 and self._legacy_bao_he_c:
@@ -381,7 +443,8 @@ class _FastHandScorer:
         if kq_exp:
             cred *= (2.0 ** kq_exp)
         is_f = _HT_IS_FLUSH[ht]
-        is_p = _HT_IS_PAIR[ht]
+        is_p = _HT_IS_PAIR[ht] or flush_p
+        is_tp = _HT_IS_TWO_PAIR[ht] or flush_tp
         is_s = _HT_IS_STRAIGHT[ht]
         sc_len = len(sc_cids)
         lv = self.levels[ht]
@@ -400,7 +463,7 @@ class _FastHandScorer:
                 if is_p:
                     rumor_total += op[1]
             elif tag == "flag_r_tp":
-                if _HT_IS_TWO_PAIR[ht]:
+                if is_tp:
                     rumor_total += op[1]
             elif tag == "flag_r_str":
                 if is_s:
@@ -423,7 +486,7 @@ class _FastHandScorer:
                 if ht == 3 or ht == 6:
                     cred += op[1]
             elif tag == "c_tp":
-                if _HT_IS_TWO_PAIR[ht]:
+                if is_tp:
                     cred += op[1]
             elif tag == "c_flush":
                 if is_f:
@@ -640,8 +703,8 @@ class _FastHandScorer:
                 if sc > best:
                     best = sc
             else:
-                if self.has_odd_even_or_face_bonus or self.has_suit_rule or self.has_mutex_rule:
-                    # Enumerate exact 5-card flush subsets when card-specific bonuses or 互斥集 can flip ordering.
+                if self.has_odd_even_or_face_bonus or self.has_suit_rule or self.has_mutex_rule or self.has_pair_or_tp_rule:
+                    # Enumerate exact 5-card flush subsets when card-specific bonuses, 互斥集, or pair/two-pair rules can flip ordering.
                     for idxs in _COMBOS_5[slen]:
                         c0, c1, c2, c3, c4 = (
                             s_cards[idxs[0]], s_cards[idxs[1]], s_cards[idxs[2]],
@@ -676,39 +739,90 @@ class _FastHandScorer:
 
 
 class DeckTracker:
-    """Tracks the remaining deck within a round (52 cards, or 40 cards when no_face=True)."""
+    """Tracks the remaining deck within a round.
 
-    def __init__(self, no_face: bool = False) -> None:
-        self.no_face = bool(no_face)
+    Modes:
+      - "standard": 52 cards (13 ranks x 4 suits x 1 copy)
+      - "no_face":  40 cards (03 劳伦: excludes J/Q/K, 4 suits x 1 copy)
+      - "kuladi":   52 cards (06 库拉蒂: 26M + 26F, 13 ranks x 2 suits x 2 copies)
+    """
+
+    def __init__(self, no_face: bool = False, deck_mode: str = "standard") -> None:
+        if no_face and deck_mode == "standard":
+            deck_mode = "no_face"
+        self.deck_mode = str(deck_mode)
+        self.no_face = (self.deck_mode == "no_face")
         self.reset_round()
 
+    def _deck_spec(self) -> Tuple[Tuple[str, ...], Tuple[str, ...], int]:
+        if self.deck_mode == "kuladi":
+            return tuple(RANKS), ("M", "F"), 2
+        if self.deck_mode == "no_face":
+            return tuple(r for r in RANKS if r not in ("J", "Q", "K")), tuple(SUITS), 1
+        return tuple(RANKS), tuple(SUITS), 1
+
     def _active_ranks(self) -> Tuple[str, ...]:
-        if self.no_face:
-            return tuple(r for r in RANKS if r not in ("J", "Q", "K"))
-        return tuple(RANKS)
+        return self._deck_spec()[0]
 
     def reset_round(self) -> None:
         self.seen: Set[Tuple[str, str]] = set()
+        self.consumed: Counter[Tuple[str, str]] = Counter()
+        self._hand_seen: Counter[Tuple[str, str]] = Counter()
+
+    def mark_consumed(self, items: Iterable) -> None:
+        for item in items:
+            key = item.key() if isinstance(item, Card) else (str(item[0]), str(item[1]))
+            self.consumed[key] += 1
+            self.seen.add(key)
 
     def mark_seen(self, cards: Iterable[Card]) -> None:
+        _, _, copies = self._deck_spec()
+        hc: Counter[Tuple[str, str]] = Counter()
         for c in cards:
-            self.seen.add(c.key())
+            k = c.key()
+            hc[k] += 1
+            self.seen.add(k)
+        if copies > 1:
+            self._hand_seen = hc
+
+    def _effective_seen_counts(self) -> Counter[Tuple[str, str]]:
+        _, _, copies = self._deck_spec()
+        if copies == 1:
+            out: Counter[Tuple[str, str]] = Counter()
+            for k in self.seen:
+                out[k] = 1
+            for k, v in self.consumed.items():
+                if v > 0:
+                    out[k] = 1
+            return out
+        out = Counter(self.consumed)
+        out.update(self._hand_seen)
+        return out
 
     def remaining(self) -> List[Card]:
-        return [
-            Card(r, s)
-            for r in self._active_ranks()
-            for s in SUITS
-            if (r, s) not in self.seen
-        ]
+        ranks, suits, copies = self._deck_spec()
+        eff = self._effective_seen_counts()
+        rem: List[Card] = []
+        for r in ranks:
+            for s in suits:
+                left = copies - eff.get((r, s), 0)
+                for _ in range(max(0, left)):
+                    rem.append(Card(r, s))
+        return rem
 
     def remaining_suit_count(self, suit: str) -> int:
-        return sum(1 for r in self._active_ranks() if (r, suit) not in self.seen)
+        ranks, suits, copies = self._deck_spec()
+        if suit not in suits:
+            return 0
+        eff = self._effective_seen_counts()
+        return sum(max(0, copies - eff.get((r, suit), 0)) for r in ranks)
 
     def remaining_rank_count(self, rank: str) -> int:
-        if self.no_face and rank in ("J", "Q", "K"):
+        ranks, suits, copies = self._deck_spec()
+        if rank not in ranks:
             return 0
-        return sum(1 for s in SUITS if (rank, s) not in self.seen)
+        eff = self._effective_seen_counts()
+        return sum(max(0, copies - eff.get((rank, s), 0)) for s in suits)
 
 
 def _prob_at_least(pool_size: int, successes: int, draw_n: int, need: int) -> float:
@@ -1083,6 +1197,7 @@ def _paired_mc_discard(
     has_odd_build = bool(rules.get("qi_qiao_crown") or rules.get("ji_shu_zhi_shang"))
     has_even_build = bool(rules.get("ou_he_crown") or rules.get("ou_shu_zhi_shang"))
     has_qiongtu = bool(rules.get("qiong_tu_crown"))
+    has_kuxiu = bool(rules.get("ku_xiu"))
     smeared = bool(rules.get("tong_meng"))
     counts = Counter(c.rank for c in hand)
     suit_counts = Counter(c.suit for c in hand)
@@ -1218,6 +1333,11 @@ def _paired_mc_discard(
             cliff_penalty = (plays_left - 1) * avg_cliff
             threshold += cliff_penalty
             cliff_note = f"，穷途折损-{cliff_penalty:.0f}"
+        if discards_left == 3 and has_kuxiu:
+            # Dropping discards 3 -> 2 forfeits permanent +0.3x cred scaling for all remaining rounds.
+            kuxiu_penalty = cap * 0.50
+            threshold += kuxiu_penalty
+            cliff_note += f"，苦修折损-{kuxiu_penalty:.0f}"
         if best_avg <= threshold:
             return True, None
     else:
@@ -1373,7 +1493,11 @@ def decide_move(
                     discards_left == 2 and bool(rules.get("qiong_tu_crown"))
                     and plays_left > 1 and play_ev.score >= goal * 0.55
                 )
-                if not hold_qiongtu:
+                hold_kuxiu = (
+                    discards_left == 3 and bool(rules.get("ku_xiu"))
+                    and plays_left > 1 and play_ev.score >= goal * 0.50
+                )
+                if not hold_qiongtu and not hold_kuxiu:
                     post_d = max(0, discards_left - 1)
                     candidates: List[MovePlan] = []
                     for fn in (_evaluate_flush_discard, _evaluate_straight_discard, _evaluate_pair_discard):

@@ -29,8 +29,10 @@ def _apply_state_kv(state: RunState, kvs: List[str]) -> None:
             raise ValueError(f"Expected key=val, got {item!r}")
         k, v = item.split("=", 1)
         k, v = k.strip(), v.strip()
-        if k == "difficulty":
+        if k in ("difficulty", "deck_mode"):
             setattr(state, k, v)
+            if k == "deck_mode":
+                state.no_face = (v == "no_face")
         elif k in ("round", "round_total", "plays_left", "discards_left"):
             setattr(state, k, int(v))
         elif k == "speed_checked":

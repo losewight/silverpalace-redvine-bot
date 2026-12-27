@@ -58,6 +58,7 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "亲与爱":   {"kind": "insider", "priority": 97,  "auto": True},  # 同族 x2 可信度
     "顺与从":   {"kind": "insider", "priority": 96,  "auto": True},  # 连环 x3 可信度
     "最后一战": {"kind": "insider", "priority": 96,  "auto": True},  # 每回合最后一次出牌 x3 可信度
+    "苦修":     {"kind": "insider", "priority": 96,  "auto": True},  # 至高：回合结束剩余弃牌>=3 永久 x0.3 可信度（06 库拉蒂实测）
     "同谋":     {"kind": "insider", "priority": 95,  "auto": True},
     "同盟":     {"kind": "insider", "priority": 95,  "auto": True},  # 月牙=蔷薇、雪花=羽毛
     "加冕":     {"kind": "insider", "priority": 92,  "auto": True},  # 计分时 K 与 Q x2 可信度
@@ -78,6 +79,7 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "偏爱之冠": {"kind": "insider", "priority": 76,  "auto": True},  # 每打出4次双发类型升1级
     "辐射":     {"kind": "insider", "priority": 76,  "auto": True},  # 每张打出牌均计分
     "上流阶层": {"kind": "insider", "priority": 74,  "auto": True},  # 人物传闻 +30 传闻
+    "节俭":     {"kind": "insider", "priority": 74,  "auto": True},  # 每有 1 次剩余弃牌次数 +25 传闻（06 库拉蒂 9/9 实测）
     "储君之冠": {"kind": "insider", "priority": 76,  "auto": True},  # 每张未强化传闻 +3 传闻 +2 可信度
     "奇数至上": {"kind": "insider", "priority": 76,  "auto": True},  # 奇数传闻(A,9,7,5,3)额外触发1次
     "偶数至上": {"kind": "insider", "priority": 74,  "auto": True},  # 偶数传闻(10,8,6,4,2)额外触发1次
@@ -126,11 +128,17 @@ SHOP_CATALOG: Dict[str, Dict[str, object]] = {
     "炼金":     {"kind": "select",  "priority": 0,   "auto": False},  # 形变印记：任意花色
     "振翅":     {"kind": "select",  "priority": 0,   "auto": False},  # 最多3张转羽毛
     "趋光":     {"kind": "select",  "priority": 0,   "auto": False},  # 最多3张转月牙
+    "生息":     {"kind": "select",  "priority": 0,   "auto": False},  # 最多3张转蔷薇
+    "献礼":     {"kind": "select",  "priority": 0,   "auto": False},  # 献身印记：x2可信度，打出25%概率摧毁
     "强盗":     {"kind": "insider", "priority": 0,   "auto": False},  # 摧毁成长，自动不买衰变故跳过
+    "刺客":     {"kind": "insider", "priority": 0,   "auto": False},  # 当前牌组每比完整牌组少1张 +10可信度（未自动摧毁牌）
+    "蛰伏者":   {"kind": "insider", "priority": 0,   "auto": False},  # 牌组每有2张印记传闻 x0.15可信度（未自动贴印记）
     "跳跃":     {"kind": "insider", "priority": 0,   "auto": False},  # 连环可相隔一个点数，待 solver 支持
     "熄迹":     {"kind": "select",  "priority": 0,   "auto": False},  # 蛰伏印记：留手牌 x1.5 可信度
     "升格":     {"kind": "select",  "priority": 0,   "auto": False},  # 劫夺印记：+30 传闻
     "混沌召唤": {"kind": "insider", "priority": 0,   "auto": False},  # 塞混沌牌会稀释牌组
+    "混沌之冠": {"kind": "insider", "priority": 0,   "auto": False},  # 牌组中每有1张混沌印记传闻 +25传闻（未自动拿混沌牌）
+    "奸细":     {"kind": "insider", "priority": 0,   "auto": False},  # 每摧毁一张人物传闻 x0.3可信度（需配合摧毁牌组）
     "背叛者":   {"kind": "insider", "priority": 0,   "auto": False},
 }
 
@@ -187,6 +195,14 @@ _DESC_KEYWORD_NAMES: Tuple[Tuple[str, str], ...] = (
     ("转换为羽毛", "振翅"),
     ("转换为毛花色", "振翅"),
     ("转换为月牙", "趋光"),
+    ("转换为蔷薇", "生息"),
+    ("剩余弃牌次数大于等于3", "苦修"),
+    ("获得x0.3可信度", "苦修"),
+    ("每有1次剩余弃牌", "节俭"),
+    ("每比完整牌组少1张", "刺客"),
+    ("每有2张印记传闻", "蛰伏者"),
+    ("混沌印记传闻", "混沌之冠"),
+    ("每摧毁一张人物传闻", "奸细"),
     ("连环类型x3可信度", "顺与从"),
     ("连环类型十12可信度", "流淌之冠"),
     ("连环类型+12可信度", "流淌之冠"),
@@ -280,6 +296,8 @@ def parse_item_edition(desc: str) -> Dict[str, object]:
         out["euphoria"] = True
     if "狂热" in desc:
         out["insider_cap_bonus"] = 1
+    if "宿命" in desc:
+        out["fated"] = True
     return out
 
 
@@ -402,7 +420,7 @@ def _detect_card_rect(arr: np.ndarray, slot: int) -> Tuple[Optional[Tuple[int, i
     bot_deep = _pure_white_frac(945 + db, 970 + db, sx + 12, sx + SLOT_W - 12)
     edge_u = _white_frac(878 + db, 893 + db, sx + 8, sx + 22)
 
-    if top_r >= 0.80 and bot_r >= 0.80 and bot_deep < 0.30:
+    if top_r >= 0.72 and bot_r >= 0.78 and bot_deep < 0.30:
         y0, y1, raised = RAISED_TOP_Y + db, ry1, True
     elif (top_u >= 0.85 and bot_u >= 0.80 and edge_u >= 0.50 and bot_deep >= 0.60) or (
         top_r < 0.45 and top_u >= 0.88 and bot_u >= 0.76 and edge_u >= 0.55 and bot_deep >= 0.60
@@ -529,7 +547,7 @@ def _detect_card_rect_span(arr: np.ndarray, sx: int, ex: int) -> Tuple[Optional[
     bot_r = _white_frac(ry1 - 10, ry1 - 3, bx_a, bx_b)
     bot_deep = _pure_white_frac(945 + db, 970 + db, bx_a, bx_b)
 
-    if top_r >= 0.80 and bot_r >= 0.80 and bot_deep < 0.30:
+    if top_r >= 0.72 and bot_r >= 0.78 and bot_deep < 0.30:
         y0, y1, raised = RAISED_TOP_Y + db, ry1, True
     elif (top_u >= 0.85 and bot_u >= 0.80 and bot_deep >= 0.60) or (
         top_r < 0.45 and top_u >= 0.85 and bot_u >= 0.76 and bot_deep >= 0.60
